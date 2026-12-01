@@ -2678,7 +2678,7 @@ tr:last-child td{border-bottom:0}
     </div>
     <div class="panel">
       <h3 class="disp">Unmapped Xero SKUs</h3>
-      <p class="sub">Xero SKUs seen on a sale that don't match any product mapping yet — that sale wasn't recorded. Add a mapping in Supabase's <code>xero_sku_map</code> table, then dismiss it here.</p>
+      <p class="sub">Xero SKUs seen on a sale that don't match any product mapping yet — those sales weren't recorded in stock. Use <b>Map</b> to link a SKU to a product, or <b>Ignore</b> if it isn't stock (e.g. freight). Mapping only affects sales synced from now on; sales already missed need a manual adjustment.</p>
       <div id="xeroUnmappedList"></div>
     </div>
     <div class="panel">
@@ -2851,6 +2851,27 @@ async function forceSync(){
   else toast("Synced.");
 }
 async function persistProduct(p){ if(mode==="cloud") await cloudWrite({kind:"upsert",table:"products",payload:p}); else saveLocal(); }
+/* Save ONLY the named columns of a product. Used for edits that aren't meant to change stock
+   (reorder points, blend/MGO/date, Woo ids) so a stale copy of the stock numbers can never be written back. */
+async function persistProductFields(p,fields){
+  const payload={}; fields.forEach(f=>{ payload[f]=p[f]; });
+  if(mode==="cloud") await cloudWrite({kind:"update",table:"products",id:p.id,payload}); else saveLocal();
+}
+/* Fresh read: before a stock-changing action works anything out, pull this batch's CURRENT stock numbers
+   from the database. This stops a Xero deduction (or another phone's change) made since this screen last
+   refreshed from being silently overwritten. Offline, waiting writes, or a slow connection → carries on with the local copy. */
+async function refreshProductStock(id){
+  if(mode!=="cloud"||!sb||queue.length) return;
+  try{
+    const r=await Promise.race([
+      sb.from("products").select("waitawa,mataatua,labelled").eq("id",id).maybeSingle(),
+      new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),4000))
+    ]);
+    if(!r||r.error||!r.data) return;
+    const p=state.products.find(x=>x.id===id); if(!p) return;
+    p.waitawa=+r.data.waitawa||0; p.mataatua=+r.data.mataatua||0; p.labelled=+r.data.labelled||0;
+  }catch(e){ /* offline or slow — keep the local numbers */ }
+}
 async function persistJar(j){ if(mode==="cloud") await cloudWrite({kind:"upsert",table:"jars",payload:j}); else saveLocal(); }
 async function removeJarDB(id){ if(mode==="cloud") await cloudWrite({kind:"delete",table:"jars",id}); else saveLocal(); }
 async function removeProduct(id){ if(mode==="cloud") await cloudWrite({kind:"delete",table:"products",id}); else saveLocal(); }
@@ -3089,6 +3110,7 @@ async function confirmPending(id){
   let p;
   if(r.product_id){
     p=state.products.find(x=>x.id===r.product_id);
+    if(p) await refreshProductStock(p.id);
     if(!p){ toast("That product no longer exists in Stock — reject this instead."); return; }
     p[locKey]=(+p[locKey]||0)+qty;
   } else {
@@ -3171,12 +3193,24 @@ function onLeadWeeksChange(){
 // deductFifoAcrossBatches), so a "Manuka 250g / 100+" group and a
 // "Manuka 250g / 500+" group never accidentally share the same sales
 // history just because they share a product name.
+/* The same Xero sale line can exist twice: once as a historical backfill row
+   (plain line id, real invoice date) and once as a live-sync row (line id with a
+   "::batch:…" ending, dated when the sync ran). Counting both would double the
+   sale, so the Forecast keys each row by its line id with that ending removed and,
+   where both exist, keeps only the backfill row. Rows with no twin are unaffected.
+   History and stock are not touched by this — it only changes what the Forecast counts. */
+function forecastLineKey(t){ return String(t.xero_line_item_id||"").replace(/::batch:.*$/,""); }
+function forecastSourceRows(){
+  const all=(state.transactions||[]).filter(t=>(t.source==="xero"||t.source==="xero_backfill")&&t.transaction_type==="OUT");
+  const backfillKeys=new Set();
+  all.forEach(t=>{ if(t.source==="xero_backfill"){ const k=forecastLineKey(t); if(k) backfillKeys.add(k); } });
+  return all.filter(t=>!(t.source==="xero"&&backfillKeys.has(forecastLineKey(t))));
+}
 function computeForecast(group){
   const groupBlend = group.items[0]?.blend || "";
   const groupMgo = group.items[0]?.mgo || "";
 
-  const matched = (state.transactions||[])
-    .filter(t => (t.source==="xero" || t.source==="xero_backfill") && t.transaction_type==="OUT")
+  const matched = forecastSourceRows()
     .filter(t => group.items.some(p=>p.product_name===t.product_name)
                  && (t.blend||"")===groupBlend
                  && (t.mgo||"")===groupMgo)
@@ -3300,7 +3334,7 @@ async function applyForecastReorderPoints(){
   let batchesChanged=0;
   for(const {g,suggested} of updates){
     for(const p of g.items){
-      if((+p.min_stock_alert||0)!==suggested){ p.min_stock_alert=suggested; await persistProduct(p); batchesChanged++; }
+      if((+p.min_stock_alert||0)!==suggested){ p.min_stock_alert=suggested; await persistProductFields(p,["min_stock_alert"]); batchesChanged++; }
     }
   }
   render(); renderForecast();
@@ -3599,6 +3633,7 @@ async function saveTxnEdit(id){
   const newQty=+$("#e-qty").value||0, newBy=$("#e-by").value.trim(), newNote=$("#e-note").value.trim();
   const whenVal=$("#e-when").value; const newAdded=whenVal?new Date(whenVal).toISOString():t.added;
   // reverse the old effect, then apply the new one (matched product persisted)
+  { const pre=txnProduct(t); if(pre) await refreshProductStock(pre.id); }
   const pOld=applyDelta(t,-1);
   const before={...t};
   t.transaction_type=newType; t.location=newLoc; t.quantity=newQty;
@@ -3615,6 +3650,7 @@ async function saveTxnEdit(id){
 async function deleteTxn(id){
   const t=state.transactions.find(x=>x.id===id); if(!t)return;
   if(!confirm(`Delete this ${t.transaction_type} of ${Math.abs(+t.quantity||0)}? The batch balance will be put back.`))return;
+  { const pre=txnProduct(t); if(pre) await refreshProductStock(pre.id); }
   const p=applyDelta(t,-1);            // reverse its effect
   if(p) await persistProduct(p);
   state.transactions=state.transactions.filter(x=>x.id!==id);
@@ -3672,14 +3708,65 @@ async function renderXeroUnmappedList(){
     const {data,error}=await sb.from("xero_unmapped_skus").select("*").order("last_seen",{ascending:false});
     if(error) throw error;
     if(!data||!data.length){ host.innerHTML=`<p class="small muted">None right now — every Xero sale so far has matched a product.</p>`; return; }
-    host.innerHTML=data.map(u=>`<div class="userrow">
+    xeroUnmappedCache=data;
+    host.innerHTML=data.map((u,i)=>`<div class="userrow">
       <div style="flex:1">
         <b>${esc(u.xero_sku)}</b>${u.description?` <span class="small muted">— ${esc(u.description)}</span>`:""}
         <div class="small muted">Seen ${u.occurrence_count}× · first ${fmtDate(u.first_seen)} · last ${fmtDate(u.last_seen)}</div>
       </div>
+      <button class="btn sm" onclick="openMapXeroSku(${i})">Map</button>
+      <button class="btn sm" onclick="ignoreXeroSku(${i})">Ignore</button>
       <button class="btn sm ghost" onclick="dismissXeroUnmapped('${u.id}')">Dismiss</button>
     </div>`).join("");
   }catch(e){ host.innerHTML=`<p class="small muted">Couldn't load — ${esc(e.message||e)}</p>`; }
+}
+let xeroUnmappedCache=[];
+/* Mark a Xero SKU as "not stock" (freight, soap, apparel…) so the sync skips it quietly. */
+async function ignoreXeroSku(i){
+  const u=xeroUnmappedCache[i]; if(!u||mode!=="cloud"||!sb) return;
+  if(!confirm(`Ignore "${u.xero_sku}"? Future sales of this SKU will be skipped and won't change stock.`)) return;
+  try{
+    const r=await sb.from("xero_sku_map").upsert({xero_sku:u.xero_sku,sku_type:"ignore",product_name:null,kit_id:null,blend:null,mgo:null,active:true},{onConflict:"xero_sku"});
+    if(r.error) throw r.error;
+    await sb.from("xero_unmapped_skus").delete().eq("id",u.id);
+    renderXeroUnmappedList(); toast("Ignored.");
+  }catch(e){ toast("Couldn't save: "+(e.message||e)); }
+}
+/* Link a Xero SKU to one of your products (chosen from the existing Stock list, never typed). */
+function openMapXeroSku(i){
+  const u=xeroUnmappedCache[i]; if(!u) return;
+  const names=[...new Set(state.products.map(p=>p.product_name).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  modal._xeroMapIdx=i;
+  modal(`<h3 class="disp">Map Xero SKU</h3>
+  <p class="desc"><b>${esc(u.xero_sku)}</b>${u.description?` — ${esc(u.description)}`:""}</p>
+  <div class="field"><label>Product</label><select id="xm-name" onchange="xeroMapFill()">
+    <option value="">Choose a product…</option>${names.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join("")}</select></div>
+  <div class="field"><label>Blend</label><select id="xm-blend"></select></div>
+  <div class="field"><label>MGO</label><select id="xm-mgo"></select></div>
+  <p class="small muted" id="xm-hint"></p>
+  <div class="modal-acts"><button class="btn" onclick="closeModal()">Cancel</button>
+  <button class="btn pri" onclick="saveXeroMap()">Save mapping</button></div>`);
+  xeroMapFill();
+}
+function xeroMapFill(){
+  const name=$("#xm-name").value;
+  const rows=state.products.filter(p=>p.product_name===name);
+  const blends=[...new Set(rows.map(p=>(p.blend||"").trim()).filter(Boolean))].sort();
+  const mgos=[...new Set(rows.map(p=>(p.mgo||"").trim()).filter(Boolean))].sort();
+  $("#xm-blend").innerHTML=`<option value="">Any / not specified</option>`+blends.map(b=>`<option value="${esc(b)}">${esc(b)}</option>`).join("");
+  $("#xm-mgo").innerHTML=`<option value="">Any / not specified</option>`+mgos.map(m=>`<option value="${esc(m)}">${esc(m)}</option>`).join("");
+  $("#xm-hint").textContent=mgos.length>1?"This product exists in more than one MGO grade — choose one, otherwise the sync will skip these sales rather than guess.":"";
+}
+async function saveXeroMap(){
+  const u=xeroUnmappedCache[modal._xeroMapIdx]; if(!u||mode!=="cloud"||!sb) return;
+  const name=$("#xm-name").value; if(!name){ toast("Choose a product."); return; }
+  const blend=$("#xm-blend").value||null, mgo=$("#xm-mgo").value||null;
+  try{
+    const r=await sb.from("xero_sku_map").upsert({xero_sku:u.xero_sku,sku_type:"simple",product_name:name,blend,mgo,kit_id:null,active:true},{onConflict:"xero_sku"});
+    if(r.error) throw r.error;
+    await sb.from("xero_unmapped_skus").delete().eq("id",u.id);
+    closeModal(); renderXeroUnmappedList(); toast("Mapped. Applies to sales synced from now on.");
+  }catch(e){ toast("Couldn't save: "+(e.message||e)); }
 }
 async function dismissXeroUnmapped(id){
   if(mode!=="cloud"||!sb) return;
@@ -3906,7 +3993,7 @@ async function saveBatchAdd(){
     const src=state.products.find(p=>p.product_name===line.name&&(p.blend||"")===blend&&(p.mgo||"")===mgo);
     // merge if the exact product+batch+size already exists, else create
     const existing=state.products.find(p=>p.product_name===line.name&&(p.batch||"")===batch&&(p.jar_size||"")===line.size&&(p.blend||"")===blend&&(p.mgo||"")===mgo);
-    if(existing){ existing[key]=(+existing[key]||0)+line.units; await persistProduct(existing); updated++; }
+    if(existing){ await refreshProductStock(existing.id); existing[key]=(+existing[key]||0)+line.units; await persistProduct(existing); updated++; }
     else{
       const rec={id:uid("p"),sku:uid("sku"),product_name:line.name,batch,date,blend,mgo,jar_size:line.size,
         waitawa:key==="waitawa"?line.units:0, mataatua:key==="mataatua"?line.units:0, labelled:0,
@@ -4001,7 +4088,7 @@ async function saveProduct(id){
     if((+s.min_stock_alert||0)!==(+rec.min_stock_alert||0)){s.min_stock_alert=rec.min_stock_alert;changed=true;}
     if((s.woo_id||"")!==(rec.woo_id||"")){s.woo_id=rec.woo_id;changed=true;}
     if((s.woo_variation_id||"")!==(rec.woo_variation_id||"")){s.woo_variation_id=rec.woo_variation_id;changed=true;}
-    if(changed) await persistProduct(s);
+    if(changed) await persistProductFields(s,["min_stock_alert","woo_id","woo_variation_id"]);
   }
   let jarNote="";
   if(!id){ const initial=(+data.waitawa||0)+(+data.mataatua||0); if(initial>0){ const jt=await deductJars(data.jar_size,initial); if(jt) jarNote=` · ${initial.toLocaleString()} ${jt.name} used`; } }
@@ -4061,6 +4148,7 @@ function txnPreview(id,type){
 }
 async function commitTxn(id,type){
   const p=state.products.find(x=>x.id===id);const loc=curLoc();const key=loc==="Waitawa"?"waitawa":"mataatua";
+  await refreshProductStock(id);
   const cur=+p[key]||0;const q=+$("#m-qty").value||0;
   if(q<0||(!q&&type!=="ADJUSTMENT")){toast("Enter a quantity.");return;}
   let delta,entered=q;
@@ -4100,7 +4188,9 @@ function labPreview(id){
   $("#lab-prev").innerHTML=`Labelled: <b>${lab.toLocaleString()}</b> → <b>${res.toLocaleString()}</b> of ${mata.toLocaleString()}${warn}`;
 }
 async function commitLabel(id){
-  const p=state.products.find(x=>x.id===id);const mata=+p.mataatua||0,lab=+p.labelled||0,unlab=Math.max(0,mata-lab);
+  const p=state.products.find(x=>x.id===id);
+  await refreshProductStock(id);
+  const mata=+p.mataatua||0,lab=+p.labelled||0,unlab=Math.max(0,mata-lab);
   let q=+$("#lab-qty").value||0;
   if(q<=0){toast("Enter how many jars to label.");return;}
   if(q>unlab){ if(!confirm(`Only ${unlab} plain jars at Mataatua. Label ${unlab}?`))return; q=unlab; }
@@ -4135,6 +4225,7 @@ function movePreview(id){
   $("#mv-prev").innerHTML=`${esc(from)}: <b>${(+p[fk]||0).toLocaleString()}</b> → <b>${fa.toLocaleString()}</b><br>${esc(to)}: <b>${(+p[tk]||0).toLocaleString()}</b> → <b>${ta.toLocaleString()}</b>${warn}`;
 }
 async function commitMove(id){
+  await refreshProductStock(id);
   const p=state.products.find(x=>x.id===id);const from=$("#mv-from").value,to=$("#mv-to").value,q=+$("#mv-qty").value||0;
   if(from===to){toast("Pick two different sheds.");return;}
   if(q<=0){toast("Enter a quantity.");return;}
@@ -4303,7 +4394,7 @@ async function applyProductReorder(){
   if(!g){toast("Product not found.");return;}
   const val=Math.max(0,+$("#pr-min").value||0);
   let n=0;
-  for(const p of g.items){ if((+p.min_stock_alert||0)!==val){ p.min_stock_alert=val; await persistProduct(p); n++; } }
+  for(const p of g.items){ if((+p.min_stock_alert||0)!==val){ p.min_stock_alert=val; await persistProductFields(p,["min_stock_alert"]); n++; } }
   closeModal(); render(); toast(`Reorder point set to ${val} on ${g.name} (${n} batch${n===1?'':'es'}).`);
 }
 /* ---------- batch tools: update blend / MGO / date for a whole batch ---------- */
@@ -4356,7 +4447,7 @@ async function applyBatchUpdate(){
     if(doBlend&&(p.blend||"")!==blend){p.blend=blend;changed=true;}
     if(doMgo&&(p.mgo||"")!==mgo){p.mgo=mgo;changed=true;}
     if(doDate&&(p.date||"")!==date){p.date=date;changed=true;}
-    if(changed){await persistProduct(p);n++;}
+    if(changed){await persistProductFields(p,["blend","mgo","date"]);n++;}
   }
   closeModal(); render(); toast(`Updated ${n} product${n===1?'':'s'} in ${b}.`);
 }

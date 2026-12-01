@@ -4063,6 +4063,51 @@ function addLabelled(){
   $("#m-lab-add").value="";
   if(cur+add>mata) toast(`Capped at Mataatua (${mata.toLocaleString()}).`);
 }
+/* History rows, Xero SKU mappings and kit items find a product by its NAME text. When a product is renamed,
+   work out which of them still carry the old name so they can follow it.
+   - Manual History rows follow if they belong to this batch (same sku, or same batch number).
+   - Xero rows, SKU mappings and kits are tied to the product name as a whole, so they follow only when
+     no other batch still uses the old name (otherwise they'd be taken away from the batches that stay). */
+function planRename(rec,oldName,oldBatch){
+  const groupGone=!state.products.some(p=>p.id!==rec.id&&p.product_name===oldName);
+  const ids=[];
+  (state.transactions||[]).forEach(t=>{
+    if(t.product_name!==oldName) return;
+    if(!t.source){ if((t.sku&&t.sku===rec.sku)||(oldBatch&&(t.batch||"").trim()===oldBatch)||groupGone) ids.push(t.id); }
+    else if(groupGone) ids.push(t.id);
+  });
+  return {groupGone,ids};
+}
+async function propagateRename(rec,oldName,oldBatch){
+  const plan=planRename(rec,oldName,oldBatch), newName=rec.product_name;
+  let maps=0,kits=0;
+  const cloud=mode==="cloud"&&sb;
+  if(cloud&&plan.groupGone){
+    try{
+      const a=await sb.from("xero_sku_map").select("id",{count:"exact",head:true}).eq("product_name",oldName);
+      const b=await sb.from("kit_items").select("id",{count:"exact",head:true}).eq("product_name",oldName);
+      maps=a.count||0; kits=b.count||0;
+    }catch(e){ /* counts are only for the prompt */ }
+  }
+  if(!plan.ids.length&&!maps&&!kits) return;
+  const parts=[]; if(plan.ids.length)parts.push(`${plan.ids.length} History row${plan.ids.length===1?"":"s"}`);
+  if(maps)parts.push(`${maps} Xero SKU mapping${maps===1?"":"s"}`); if(kits)parts.push(`${kits} kit item${kits===1?"":"s"}`);
+  const msg=`Saved. "${oldName}" is now "${newName}".\n\nAlso update ${parts.join(", ")} to the new name?\n\nOK = yes, keep them connected.\nCancel = leave them on the old name (they will no longer match this product).`;
+  if(!confirm(msg)) return;
+  try{
+    const idset=new Set(plan.ids);
+    state.transactions.forEach(t=>{ if(idset.has(t.id)) t.product_name=newName; });
+    if(cloud){
+      for(let i=0;i<plan.ids.length;i+=100){
+        const r=await sb.from("transactions").update({product_name:newName}).in("id",plan.ids.slice(i,i+100));
+        if(r.error) throw r.error;
+      }
+      if(maps){ const r=await sb.from("xero_sku_map").update({product_name:newName}).eq("product_name",oldName); if(r.error) throw r.error; }
+      if(kits){ const r=await sb.from("kit_items").update({product_name:newName}).eq("product_name",oldName); if(r.error) throw r.error; }
+    } else saveLocal();
+    toast("Renamed everywhere.");
+  }catch(e){ toast("Product renamed, but couldn't update everything: "+(e.message||e)); }
+}
 async function saveProduct(id){
   const name=$("#m-name").value.trim();
   if(!name){toast("Product name is required.");return;}
@@ -4077,10 +4122,11 @@ async function saveProduct(id){
     comments:$("#m-comments").value.trim(),
     original_stock:+$("#m-orig").value||0
   };
-  let rec;
-  if(id){rec=state.products.find(x=>x.id===id);Object.assign(rec,data);}
+  let rec, oldName=null, oldBatch="";
+  if(id){rec=state.products.find(x=>x.id===id); oldName=rec.product_name; oldBatch=(rec.batch||"").trim(); Object.assign(rec,data);}
   else{ if(!data.original_stock)data.original_stock=data.waitawa+data.mataatua; rec={id:uid("p"),sku:uid("sku"),...data};state.products.push(rec);}
   await persistProduct(rec);
+  if(id&&oldName&&oldName!==rec.product_name) await propagateRename(rec,oldName,oldBatch);
   // Product-level fields: apply the same reorder point and WooCommerce mapping to every batch of this product (name + blend + MGO).
   const siblings=state.products.filter(x=>x.product_name===rec.product_name && (x.blend||"")===(rec.blend||"") && (x.mgo||"")===(rec.mgo||"") && x.id!==rec.id);
   for(const s of siblings){
@@ -4322,11 +4368,18 @@ function parseImport(buf, fname){
   if(c.name<0){toast("No \u201cProduct name\u201d column found in that file.");return;}
   const num=v=>{const n=parseFloat(String(v).replace(/[^0-9.\-]/g,""));return isNaN(n)?0:n;};
   const get=(r,i)=>i>=0&&r[i]!=null?String(r[i]).trim():"";
+  let badDates=0;   // rows whose date text couldn't be read — left blank rather than saved wrongly
+  const isoOk=(y,m,d)=>{const t=new Date(Date.UTC(y,m-1,d));return t.getUTCFullYear()===y&&t.getUTCMonth()===m-1&&t.getUTCDate()===d;};
   const fmtDateCell=v=>{
     if(v==null||v==="")return"";
     if(v instanceof Date&&!isNaN(v))return v.toISOString().slice(0,10);
-    if(typeof v==="number"){const d=new Date(Math.round((v-25569)*86400000));return isNaN(d)?String(v):d.toISOString().slice(0,10);}
-    return String(v).trim();
+    if(typeof v==="number"){const d=new Date(Math.round((v-25569)*86400000));if(isNaN(d)){badDates++;return"";}return d.toISOString().slice(0,10);}
+    const t=String(v).trim(); if(!t) return "";
+    let m=t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);                 // 2026-03-15
+    if(m&&isoOk(+m[1],+m[2],+m[3])) return `${m[1]}-${m[2].padStart(2,"0")}-${m[3].padStart(2,"0")}`;
+    m=t.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2}|\d{4})$/);   // NZ style: 15/03/2026 (day first)
+    if(m){ const y=m[3].length===2?2000+(+m[3]):+m[3]; if(isoOk(y,+m[2],+m[1])) return `${y}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`; }
+    badDates++; return "";
   };
   const stockOnly=c.waitawa<0&&c.mataatua<0&&c.stock>=0;
   const present={
@@ -4350,6 +4403,7 @@ function parseImport(buf, fname){
     });
   }
   if(!rows.length){toast("No product rows found.");return;}
+  if(badDates) setTimeout(()=>toast(`${badDates} date${badDates===1?"":"s"} couldn't be read and ${badDates===1?"was":"were"} left blank. Use YYYY-MM-DD or DD/MM/YYYY.`),2500);
   pendingImport={rows,present};
   // preview: how many match existing vs new (merge view)
   const match=r=>(r.sku&&state.products.find(p=>p.sku===r.sku))||state.products.find(p=>p.product_name===r.product_name&&(p.batch||"")===(r.batch||""));

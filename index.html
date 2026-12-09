@@ -3597,13 +3597,61 @@ function computeStockBeforeAfter(){
 const TXN_PAGE=100; let txnShown=TXN_PAGE;
 function onTxnFilter(){ txnShown=TXN_PAGE; renderTxns(); }
 function showMoreTxns(){ txnShown+=TXN_PAGE; renderTxns(); }
+/* A Move is saved as two rows (MOVE OUT + MOVE IN) with the same time, product, batch, person and quantity.
+   Show each matched pair as one History row; anything unmatched stays as a single row. Display only. */
+function pairMoves(rows){
+  const items=[], waitingOut={}, waitingIn={};
+  const keyOf=r=>[r.added,r.product_name,txnBatch(r)||"",r.team_member||"",Math.abs(+r.quantity||0)].join("|");
+  rows.forEach(r=>{
+    const type=r.transaction_type;
+    if(type!=="MOVE OUT"&&type!=="MOVE IN"||r.source){ items.push({r}); return; }
+    const k=keyOf(r), mine=type==="MOVE OUT"?waitingOut:waitingIn, other=type==="MOVE OUT"?waitingIn:waitingOut;
+    const match=(other[k]||[]).find(it=>(+it.r.quantity||0)===-(+r.quantity||0));
+    if(match){ other[k].splice(other[k].indexOf(match),1);
+      const out=type==="MOVE OUT"?r:match.r, inn=type==="MOVE IN"?r:match.r;
+      match.move={out,inn}; return; }
+    const it={r}; items.push(it); (mine[k]=mine[k]||[]).push(it);
+  });
+  return items;
+}
+async function deleteMove(outId,inId){
+  const o=state.transactions.find(x=>x.id===outId), i=state.transactions.find(x=>x.id===inId); if(!o||!i)return;
+  if(!confirm(`Delete this Move of ${Math.abs(+i.quantity||0)} (${locLabel(o.location)} → ${locLabel(i.location)})? Both stock counts will be put back.`))return;
+  { const pre=txnProduct(o); if(pre) await refreshProductStock(pre.id); }
+  const touched=new Map();
+  [o,i].forEach(t=>{ const p=applyDelta(t,-1); if(p) touched.set(p.id,p); });
+  for(const p of touched.values()) await persistProduct(p);
+  state.transactions=state.transactions.filter(x=>x.id!==outId&&x.id!==inId);
+  await removeTxn(outId); await removeTxn(inId);
+  closeModal(); render(); renderTxns();
+  toast(touched.size?"Move deleted and both balances restored.":"Move deleted (no matching batch to adjust).");
+}
 function renderTxns(){
-  const allRows=filteredTxns();
+  const allRows=pairMoves(filteredTxns());
   const rows=allRows.slice(0,txnShown);
   const ba=computeStockBeforeAfter();
   const cls=t=>"t-"+t.replace(/\s/g,"");
   $("#txnTable").innerHTML=`<thead><tr><th>When</th><th>Product</th><th>Batch</th><th>Type</th><th>Qty</th><th>Stock before</th><th>Stock after</th><th>Location</th><th>By</th><th>Note</th><th></th></tr></thead><tbody>${
-    rows.length?rows.map(r=>{
+    rows.length?rows.map(item=>{
+      if(item.move){
+        const {out,inn}=item.move, bo=ba[out.id]||{}, bi=ba[inn.id]||{};
+        const f=v=>v==null?'—':(+v).toLocaleString();
+        const dot=l=>`<span class="locdot ${(l||'').trim().toLowerCase()==='waitawa'?'dot-w':'dot-m'}"></span>`;
+        return `<tr>
+      <td class="small muted" data-l="When">${fmtDate(inn.added)}</td>
+      <td data-l="Product">${esc(inn.product_name)}</td>
+      <td class="small" data-l="Batch">${esc(txnBatch(inn)||'—')}</td>
+      <td data-l="Type"><span class="ttype t-MOVEIN">Moved</span></td>
+      <td data-l="Qty"><b>${Math.abs(+inn.quantity||0).toLocaleString()}</b></td>
+      <td class="small muted" data-l="Stock before">${esc(locLabel(out.location))} ${f(bo.before)}<br>${esc(locLabel(inn.location))} ${f(bi.before)}</td>
+      <td class="small muted" data-l="Stock after">${esc(locLabel(out.location))} ${f(bo.after)}<br>${esc(locLabel(inn.location))} ${f(bi.after)}</td>
+      <td data-l="Location">${dot(out.location)}${esc(locLabel(out.location))} → ${dot(inn.location)}${esc(locLabel(inn.location))}</td>
+      <td class="small" data-l="By">${esc(inn.team_member)}</td>
+      <td class="small muted" data-l="Note">${esc(inn.comments||out.comments||'')}</td>
+      <td class="t-acts"><button class="btn sm ghost" onclick="openDocket('${out.id}')">Docket</button><button class="btn sm ghost danger" onclick="deleteMove('${out.id}','${inn.id}')">Delete</button></td>
+    </tr>`;
+      }
+      const r=item.r;
       const b=ba[r.id]||{};
       const beforeTxt=b.before==null?'—':(+b.before).toLocaleString();
       const afterTxt=b.after==null?'—':(+b.after).toLocaleString();
@@ -3698,8 +3746,9 @@ async function persistTxnUpdate(t){ if(mode==="cloud") await cloudWrite({kind:"u
 async function removeTxn(id){ if(mode==="cloud") await cloudWrite({kind:"delete",table:"transactions",id}); else saveLocal(); }
 function txnProduct(t){ return state.products.find(p=>p.sku&&p.sku===t.sku)||state.products.find(p=>p.product_name===t.product_name&&(!t.batch||p.batch===t.batch)); }
 function applyDelta(t, sign){ // sign +1 applies the txn effect, -1 reverses it
+  if(t.source==="xero_backfill") return false;   // history-only rows never changed stock, so nothing to reverse or apply
   const p=txnProduct(t); if(!p) return false;
-  const key=(t.location||"").trim()==="Mataatua"?"mataatua":"waitawa";
+  const key=txnLocKey(t);
   p[key]=(+p[key]||0)+sign*(+t.quantity||0);
   return p;
 }
@@ -3713,7 +3762,7 @@ function openTxnEdit(id){
   ${isMove?`<div class="preview" style="border-style:solid;border-color:#EBC9BD;background:var(--warn-bg)">Heads up: this is one half of a <b>Move</b>. Edit or delete its matching ${t.transaction_type==='MOVE OUT'?'MOVE IN':'MOVE OUT'} row too, or the two sheds won't balance.</div>`:''}
   <div class="row2">
     <div class="field"><label>Type</label><select id="e-type">${types.map(x=>`<option value="${x}" ${x===t.transaction_type?'selected':''}>${esc(typeLabel(x))}</option>`).join("")}</select></div>
-    <div class="field"><label>Location</label><select id="e-loc">${LOCATIONS.map(l=>`<option ${ (t.location||'').trim()===l?'selected':''}>${l}</option>`).join("")}</select></div>
+    <div class="field"><label>Location</label><select id="e-loc">${LOCATIONS.map(l=>`<option ${ (t.location||'').trim().toLowerCase()===l.toLowerCase()?'selected':''}>${l}</option>`).join("")}</select></div>
   </div>
   <div class="field"><label>Quantity effect on stock</label><input id="e-qty" type="number" value="${+t.quantity||0}"/><div class="small muted" style="margin-top:5px">Signed: negative removes stock (OUT/MOVE OUT), positive adds (IN/MOVE IN). Editing this re-adjusts the batch balance.</div></div>
   <div class="row2">
@@ -3745,18 +3794,19 @@ async function saveTxnEdit(id){
   if(pNew&&!touched.has(pNew.id)){ await persistProduct(pNew); }
   await persistTxnUpdate(t);
   closeModal(); render(); renderTxns();
-  toast(pOld||pNew?"Saved and balance adjusted.":"Saved (no matching batch to adjust).");
+  toast(t.source==="xero_backfill"?"Saved (history only — stock not changed).":pOld||pNew?"Saved and balance adjusted.":"Saved (no matching batch to adjust).");
 }
 async function deleteTxn(id){
   const t=state.transactions.find(x=>x.id===id); if(!t)return;
-  if(!confirm(`Delete this ${t.transaction_type} of ${Math.abs(+t.quantity||0)}? The batch balance will be put back.`))return;
+  const histOnly=t.source==="xero_backfill";
+  if(!confirm(histOnly?`Delete this history-only Xero row (${Math.abs(+t.quantity||0)})? Stock will not change.`:`Delete this ${t.transaction_type} of ${Math.abs(+t.quantity||0)}? The batch balance will be put back.`))return;
   { const pre=txnProduct(t); if(pre) await refreshProductStock(pre.id); }
   const p=applyDelta(t,-1);            // reverse its effect
   if(p) await persistProduct(p);
   state.transactions=state.transactions.filter(x=>x.id!==id);
   await removeTxn(id);
   closeModal(); render(); renderTxns();
-  toast(p?"Deleted and balance restored.":"Deleted (no matching batch to adjust).");
+  toast(histOnly?"Deleted (history only — stock not changed).":p?"Deleted and balance restored.":"Deleted (no matching batch to adjust).");
 }
 
 /* ---------- team view ---------- */

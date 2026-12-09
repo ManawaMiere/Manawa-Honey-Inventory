@@ -2467,6 +2467,7 @@ tr:last-child td{border-bottom:0}
 .qpos{color:var(--ok);font-weight:600}.qneg{color:var(--warn);font-weight:600}
 .t-acts{white-space:nowrap;text-align:right}
 .t-acts .btn{padding:5px 9px}
+.txnmore{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between;padding:12px 2px}
 
 
 /* settings: export & import layout */
@@ -2626,18 +2627,19 @@ tr:last-child td{border-bottom:0}
     <div class="toolbar">
       <div class="search">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <input id="tq" placeholder="Search history…" oninput="renderTxns()"/>
+        <input id="tq" placeholder="Search history…" oninput="onTxnFilter()"/>
       </div>
-      <select id="tfilter" class="btn" onchange="renderTxns()" style="padding-right:30px">
+      <select id="tfilter" class="btn" onchange="onTxnFilter()" style="padding-right:30px">
         <option value="">All types</option><option value="IN">Received</option><option value="OUT">Dispatched</option>
         <option value="MOVE">Transferred</option><option value="ADJUSTMENT">Adjusted</option>
       </select>
-      <label class="chk"><span class="small muted">From</span> <input type="date" id="tqFrom" style="border:0;background:transparent;font:inherit;color:inherit" onchange="renderTxns()"/></label>
-      <label class="chk"><span class="small muted">To</span> <input type="date" id="tqTo" style="border:0;background:transparent;font:inherit;color:inherit" onchange="renderTxns()"/></label>
+      <label class="chk"><span class="small muted">From</span> <input type="date" id="tqFrom" style="border:0;background:transparent;font:inherit;color:inherit" onchange="onTxnFilter()"/></label>
+      <label class="chk"><span class="small muted">To</span> <input type="date" id="tqTo" style="border:0;background:transparent;font:inherit;color:inherit" onchange="onTxnFilter()"/></label>
       <button class="btn ghost" onclick="clearTxnDateRange()">Clear dates</button>
       <button class="btn pri" onclick="exportTxnsXlsx()">Download Excel (.xlsx)</button>
     </div>
     <div class="tablewrap"><table id="txnTable" class="cardrows"></table></div>
+    <div id="txnMore" class="txnmore"></div>
   </section>
 
   <!-- PENDING (from Manawa Shed Records app) -->
@@ -3018,7 +3020,7 @@ function setTab(t){
   document.querySelectorAll("nav.tabs button").forEach(b=>b.classList.toggle("on",b.dataset.tab===t));
   try{ const on=document.querySelector("nav.tabs button.on"); if(on) on.scrollIntoView({inline:"nearest",block:"nearest"}); }catch(e){}
   ["dashboard","pending","jars","transactions","forecast","team","settings"].forEach(s=>$("#tab-"+s).classList.toggle("hidden",s!==t));
-  if(t==="transactions")renderTxns(); if(t==="jars")renderJars(); if(t==="team")renderUsers(); if(t==="settings")renderSettings(); if(t==="pending")renderPending(); if(t==="forecast")renderForecast();
+  if(t==="transactions"){txnShown=TXN_PAGE;renderTxns();} if(t==="jars")renderJars(); if(t==="team")renderUsers(); if(t==="settings")renderSettings(); if(t==="pending")renderPending(); if(t==="forecast")renderForecast();
 }
 
 /* ---------- empty jars (packaging) ---------- */
@@ -3526,7 +3528,7 @@ function filteredTxns(){
 function clearTxnDateRange(){
   if($("#tqFrom"))$("#tqFrom").value="";
   if($("#tqTo"))$("#tqTo").value="";
-  renderTxns();
+  onTxnFilter();
 }
 /* ---------- stock before/after (History columns) ----------
    Each row's own `quantity` is already the exact delta that was applied
@@ -3589,8 +3591,12 @@ function computeStockBeforeAfter(){
   });
   return map;
 }
+const TXN_PAGE=100; let txnShown=TXN_PAGE;
+function onTxnFilter(){ txnShown=TXN_PAGE; renderTxns(); }
+function showMoreTxns(){ txnShown+=TXN_PAGE; renderTxns(); }
 function renderTxns(){
-  const rows=filteredTxns();
+  const allRows=filteredTxns();
+  const rows=allRows.slice(0,txnShown);
   const ba=computeStockBeforeAfter();
   const cls=t=>"t-"+t.replace(/\s/g,"");
   $("#txnTable").innerHTML=`<thead><tr><th>When</th><th>Product</th><th>Batch</th><th>Type</th><th>Qty</th><th>Stock before</th><th>Stock after</th><th>Location</th><th>By</th><th>Note</th><th></th></tr></thead><tbody>${
@@ -3613,6 +3619,11 @@ function renderTxns(){
     </tr>`;
     }).join(""):`<tr><td colspan="11"><div class="empty"><b>No movements yet</b>Record a Move, In, Out or Adjustment from the Stock screen.</div></td></tr>`
   }</tbody>`;
+  const more=$("#txnMore");
+  if(more){
+    const left=allRows.length-rows.length;
+    more.innerHTML=allRows.length?`<div class="small muted">Showing ${rows.length.toLocaleString()} of ${allRows.length.toLocaleString()} movements${left>0?' (newest first)':''}</div>${left>0?`<button class="btn" onclick="showMoreTxns()">Show ${Math.min(TXN_PAGE,left).toLocaleString()} more</button>`:''}`:'';
+  }
 }
 function exportTxnsXlsx(){
   if(typeof XLSX==="undefined"){toast("Spreadsheet library not loaded — connect once online, then retry.");return;}

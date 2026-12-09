@@ -2,7 +2,7 @@
    Strategy: NETWORK-FIRST for the app itself (index.html and same-origin files) so the
    newest version always shows when online; falls back to cache only when offline.
    CACHE-FIRST for the big third-party libraries (they rarely change). */
-const CACHE = "manawa-v7";
+const CACHE = "manawa-v8";
 const SHELL = [
   "./",
   "./index.html",
@@ -11,7 +11,7 @@ const SHELL = [
   "./icon-192.png",
   "./icon-512.png",
   "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2",
-  "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js",
+  "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js",
   "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js",
   "https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap"
 ];

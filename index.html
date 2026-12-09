@@ -17,7 +17,7 @@
 <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png">
 <script>if("serviceWorker" in navigator){window.addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));}</script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';document.head.appendChild(s)"></script>
 <script>/* qrcode-generator (c) Kazuhiko Arase, MIT — bundled for offline QR */
 //---------------------------------------------------------------------
 //
@@ -2825,7 +2825,7 @@ let online = navigator.onLine, queue = [], lastSyncError = "";
 /* ---------- helpers ---------- */
 const $=s=>document.querySelector(s);
 const esc=s=>(s==null?"":String(s)).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-function toast(m){const t=$("#toast");t.textContent=m;t.classList.add("show");clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove("show"),2200);}
+function toast(m,ms){const t=$("#toast");t.textContent=m;t.classList.add("show");clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove("show"),ms||2200);}
 async function sha256(s){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
 const total=p=>(+p.waitawa||0)+(+p.mataatua||0);
 const isLow=p=>(+p.min_stock_alert||0)>0 && total(p)<(+p.min_stock_alert||0);
@@ -3381,8 +3381,24 @@ function renderForecast(){
     </tbody>
   </table>`;
 }
+/* Spreadsheet library: loaded in the page head; if it is missing, try again here and say clearly what happened. */
+let _xlsxLoading=null;
+function ensureXlsx(){
+  if(typeof XLSX!=="undefined") return Promise.resolve(true);
+  if(_xlsxLoading) return _xlsxLoading;
+  toast("Loading Excel tools…",4000);
+  const load=src=>new Promise(res=>{ const s=document.createElement("script"); s.src=src; s.onload=()=>res(true); s.onerror=()=>res(false); document.head.appendChild(s); });
+  _xlsxLoading=(async()=>{
+    let ok=await load("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js");
+    if(!ok||typeof XLSX==="undefined") ok=await load("https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js");
+    ok=ok&&typeof XLSX!=="undefined";
+    if(!ok) toast("Excel tools couldn't be loaded. Check the internet connection (or a blocker on this device), then try again.",7000);
+    _xlsxLoading=null; return ok;
+  })();
+  return _xlsxLoading;
+}
 function exportForecastXlsx(){
-  if(typeof XLSX==="undefined"){toast("Spreadsheet library not loaded — connect once online, then retry.");return;}
+  if(typeof XLSX==="undefined"){ensureXlsx().then(ok=>{ if(ok) exportForecastXlsx(); });return;}
   const groups = groupProducts();
   const hasDataOnly = $("#fcHasDataOnly") ? $("#fcHasDataOnly").checked : false;
   const rows = groups.map(g=>({g, f:computeForecast(g)})).filter(({f})=>!hasDataOnly||f.hasData);
@@ -3678,7 +3694,7 @@ function renderTxns(){
   }
 }
 function exportTxnsXlsx(){
-  if(typeof XLSX==="undefined"){toast("Spreadsheet library not loaded — connect once online, then retry.");return;}
+  if(typeof XLSX==="undefined"){ensureXlsx().then(ok=>{ if(ok) exportTxnsXlsx(); });return;}
   const rows=filteredTxns();
   if(!rows.length){ toast("Nothing to export with the current search/filter."); return; }
   const ba=computeStockBeforeAfter();
@@ -4525,6 +4541,7 @@ async function commitMove(id){
 
 /* ---------- excel export ---------- */
 function exportXlsx(){
+  if(typeof XLSX==="undefined"){ensureXlsx().then(ok=>{ if(ok) exportXlsx(); });return;}
   const scope=($("#exportScope")&&$("#exportScope").value)||"all";
   const keep=p=>scope==="jars"?total(p)>0:scope==="empty"?total(p)===0:true;
   const prods=state.products.filter(keep);
@@ -4556,7 +4573,7 @@ function exportXlsx(){
 
 /* ---------- excel import ---------- */
 function downloadTemplate(blank){
-  if(typeof XLSX==="undefined"){toast("Spreadsheet library not loaded — connect once online, then retry.");return;}
+  if(typeof XLSX==="undefined"){ensureXlsx().then(ok=>{ if(ok) downloadTemplate(blank); });return;}
   const head=["Product name","Batch","Date","Jar size","Waitawa","Mataatua","Labelled","Original Stock","Reorder point","MGO","Blend","Comments","Woo ID"];
   const rows=[head];
   state.products.slice()
@@ -4575,7 +4592,7 @@ let pendingImport=null;
 function onImportFile(ev){
   const file=ev.target.files&&ev.target.files[0]; ev.target.value=""; // allow re-importing same file
   if(!file)return;
-  if(typeof XLSX==="undefined"){toast("Spreadsheet library not loaded — connect once online, then retry.");return;}
+  if(typeof XLSX==="undefined"){ensureXlsx().then(ok=>{ if(ok) onImportFile({target:{files:[file],value:""}}); });return;}
   const reader=new FileReader();
   reader.onload=e=>{
     try{ parseImport(e.target.result, file.name); }
@@ -4892,6 +4909,15 @@ function openScanUnknown(text){
   if(sess){const u=state.users.find(x=>x.id===sess.id);if(u){curUser=u;showApp();return;}}
   $("#li-pass").addEventListener("keydown",e=>{if(e.key==="Enter")doLogin();});
 })();
+
+/* Make Excel actions say something if they fail, instead of failing silently. */
+["exportXlsx","exportTxnsXlsx","exportForecastXlsx","downloadTemplate"].forEach(n=>{
+  const orig=window[n]; if(typeof orig!=="function") return;
+  window[n]=function(...a){
+    try{ return orig.apply(this,a); }
+    catch(e){ console.error(e); toast("Excel couldn't be created: "+(e&&e.message?e.message:e),7000); }
+  };
+});
 </script>
 </body>
 </html>

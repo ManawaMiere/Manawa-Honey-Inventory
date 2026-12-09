@@ -2639,6 +2639,7 @@ tr:last-child td{border-bottom:0}
       <label class="chk"><span class="small muted">From</span> <input type="date" id="tqFrom" style="border:0;background:transparent;font:inherit;color:inherit" onchange="onTxnFilter()"/></label>
       <label class="chk"><span class="small muted">To</span> <input type="date" id="tqTo" style="border:0;background:transparent;font:inherit;color:inherit" onchange="onTxnFilter()"/></label>
       <button class="btn ghost" onclick="clearTxnDateRange()">Clear dates</button>
+      <button class="btn" onclick="openDayDocket()">Send day docket</button>
       <button class="btn pri" onclick="exportTxnsXlsx()">Download Excel (.xlsx)</button>
     </div>
     <div class="tablewrap"><table id="txnTable" class="cardrows"></table></div>
@@ -3713,6 +3714,90 @@ function openDocket(id){
   <p class="small muted" style="margin:-6px 0 12px">Opens your email app with the docket filled in — you review and send it yourself.</p>
   <div class="modal-acts"><button class="btn" onclick="closeModal()">Cancel</button>
   <button class="btn pri" onclick="sendDocket('${id}')">Open in email app</button></div>`);
+}
+
+/* ---------- day docket: one email listing many movements ---------- */
+const DAYDOCKET_MAX_CHARS=5500;   // keep the mailto link a safe length
+function dayDocketFields(){
+  return {from:$("#dd-from").value, to:$("#dd-to").value||$("#dd-from").value, type:$("#dd-type").value, xero:$("#dd-xero").checked};
+}
+function dayDocketBuild(){
+  const {from,to,type,xero}=dayDocketFields();
+  if(!from) return {items:[],lines:[],fit:0,body:"",subject:""};
+  const lo=new Date(from+"T00:00:00"), hi=new Date(to+"T23:59:59");
+  let rows=state.transactions.filter(r=>{
+    const d=new Date(r.added); if(isNaN(d)||d<lo||d>hi) return false;
+    if(!xero&&r.source) return false;                       // Xero sales are left out unless asked for
+    if(type) return type==="MOVE"?String(r.transaction_type).startsWith("MOVE"):r.transaction_type===type;
+    return true;
+  });
+  const items=pairMoves(rows).sort((a,b)=>new Date((a.move?a.move.inn:a.r).added)-new Date((b.move?b.move.inn:b.r).added));
+  const tm=t=>new Date(t.added).toLocaleString("en-NZ",{day:"numeric",month:"short",hour:"numeric",minute:"2-digit",hour12:true}).replace(/\b(am|pm)\b/i,m=>m.toLowerCase());
+  const lines=items.map(it=>{
+    if(it.move){ const {out,inn}=it.move;
+      return `${tm(inn)} | Moved | ${inn.product_name}${txnBatch(inn)?' ('+txnBatch(inn)+')':''} | ${Math.abs(+inn.quantity||0).toLocaleString()} | ${locLabel(out.location)} → ${locLabel(inn.location)} | ${inn.team_member||''}${inn.comments?' | '+inn.comments:''}`; }
+    const r=it.r;
+    return `${tm(r)} | ${typeLabel(r.transaction_type)} | ${r.product_name}${txnBatch(r)?' ('+txnBatch(r)+')':''} | ${(+r.quantity)>=0?'+':''}${(+r.quantity).toLocaleString()} | ${locLabel(r.location)} | ${r.team_member||''}${r.comments?' | '+r.comments:''}`;
+  });
+  const day=v=>new Date(v+"T00:00:00").toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"});
+  const range=from===to?day(from):`${day(from)} – ${day(to)}`;
+  const typeName=type?$("#dd-type").selectedOptions[0].textContent:"All types";
+  const subject=`Docket — ${range} — ${typeName}`;
+  const head=`Docket for ${range}\nType: ${typeName}${xero?' (including Xero sales)':''}\nMovements: ${lines.length}\n\n`;
+  let fit=0, body=head;
+  for(const l of lines){
+    const next=body+l+"\n";
+    if(encodeURIComponent(next).length>DAYDOCKET_MAX_CHARS) break;
+    body=next; fit++;
+  }
+  if(fit<lines.length) body+=`\n…and ${lines.length-fit} more not shown — choose a shorter date range or one type.`;
+  return {items,lines,fit,body,subject,head};
+}
+function dayDocketPreview(){
+  const el=$("#dd-info"); if(!el) return;
+  const b=dayDocketBuild();
+  el.textContent=!$("#dd-from").value?"Choose a date."
+    :!b.lines.length?"No movements match."
+    :b.fit<b.lines.length?`${b.lines.length} movements match — only the first ${b.fit} fit in one email. Narrow the dates or type, or use Copy text.`
+    :`${b.lines.length} movement${b.lines.length===1?'':'s'} will be listed.`;
+}
+function openDayDocket(){
+  const recent=docketRecentEmails();
+  const today=new Date(); const iso=new Date(today.getTime()-today.getTimezoneOffset()*60000).toISOString().slice(0,10);
+  const f=($("#tqFrom")&&$("#tqFrom").value)||iso, t=($("#tqTo")&&$("#tqTo").value)||"";
+  const tf=($("#tfilter")&&$("#tfilter").value)||"";
+  const opt=(v,l)=>`<option value="${v}" ${v===tf?'selected':''}>${l}</option>`;
+  modal(`<h3 class="disp">Send day docket</h3>
+  <p class="desc">One email listing every movement in the dates you choose.</p>
+  <div class="field"><label>From</label><input id="dd-from" type="date" value="${f}" onchange="dayDocketPreview()"/></div>
+  <div class="field"><label>To (optional)</label><input id="dd-to" type="date" value="${t}" onchange="dayDocketPreview()"/></div>
+  <div class="field"><label>Type</label><select id="dd-type" onchange="dayDocketPreview()">${opt("","All types")}${opt("MOVE","Transferred")}${opt("ADJUSTMENT","Adjusted")}${opt("IN","Received")}${opt("OUT","Dispatched")}</select></div>
+  <label class="chk" style="margin-bottom:10px"><input type="checkbox" id="dd-xero" onchange="dayDocketPreview()"/> Include Xero sales</label>
+  <div class="field"><label>Send to</label><input id="dd-email" type="email" list="dkEmailOpts2" value="${esc(recent[0]||'')}" placeholder="name@example.com"/>
+    <datalist id="dkEmailOpts2">${recent.map(e=>`<option value="${esc(e)}">`).join("")}</datalist></div>
+  <p class="small muted" id="dd-info" style="margin:-4px 0 10px"></p>
+  <p class="small muted" style="margin:0 0 12px">Opens your email app with the docket filled in — you review and send it yourself.</p>
+  <div class="modal-acts"><button class="btn" onclick="closeModal()">Cancel</button>
+  <button class="btn" onclick="copyDayDocket()">Copy text</button>
+  <button class="btn pri" onclick="sendDayDocket()">Open in email app</button></div>`);
+  dayDocketPreview();
+}
+function sendDayDocket(){
+  const b=dayDocketBuild();
+  if(!$("#dd-from").value){toast("Choose a date.");return;}
+  if(!b.lines.length){toast("No movements match those dates and type.");return;}
+  const to=($("#dd-email").value||"").trim();
+  if(!to||!to.includes("@")){toast("Enter a valid email address.");return;}
+  rememberDocketEmail(to);
+  window.location.href=`mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(b.subject)}&body=${encodeURIComponent(b.body)}`;
+  closeModal();
+}
+async function copyDayDocket(){
+  const b=dayDocketBuild();
+  if(!b.lines.length){toast("No movements match those dates and type.");return;}
+  const full=b.head+b.lines.join("\n");
+  try{ await navigator.clipboard.writeText(full); toast(`Copied ${b.lines.length} movement${b.lines.length===1?'':'s'}.`); }
+  catch(e){ toast("Couldn't copy — try Open in email app."); }
 }
 function rememberDocketEmail(to){
   const recent=docketRecentEmails().filter(e=>e.toLowerCase()!==to.toLowerCase());

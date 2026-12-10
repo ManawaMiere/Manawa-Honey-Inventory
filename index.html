@@ -2847,7 +2847,16 @@ function seedLocal(){
 function loadQueue(){try{return JSON.parse(localStorage.getItem(LS_QUEUE))||[]}catch(e){return[]}}
 function saveQueue(){localStorage.setItem(LS_QUEUE,JSON.stringify(queue));updateSyncBadge();}
 function enqueue(op){op.qid=uid("q");op.ts=Date.now();queue.push(op);saveQueue();}
-function saveCache(){localStorage.setItem(LS_CACHE,JSON.stringify(state));}
+function saveCache(){
+  /* Offline copy only: keep it small so iPhone storage (~5 MB) can never block a save. Never throws. */
+  try{
+    const slim=Object.assign({},state,{transactions:(state.transactions||[]).slice(0,300)});
+    localStorage.setItem(LS_CACHE,JSON.stringify(slim));
+  }catch(e){
+    try{ const tiny=Object.assign({},state,{transactions:[]}); localStorage.setItem(LS_CACHE,JSON.stringify(tiny)); }
+    catch(e2){ try{localStorage.removeItem(LS_CACHE);}catch(e3){} }
+  }
+}
 function loadCache(){try{return JSON.parse(localStorage.getItem(LS_CACHE))}catch(e){return null}}
 
 async function initStore(){

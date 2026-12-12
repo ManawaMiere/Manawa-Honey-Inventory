@@ -3258,7 +3258,17 @@ function groupProducts(list){
       grand, threshold,
       low: threshold>0 && grand<=threshold
     };
-  }).sort((a,b)=>a.name.localeCompare(b.name)||a.blend.localeCompare(b.blend)||a.mgo.localeCompare(b.mgo));
+  }).sort(compareGroups);
+}
+/* Stock order: product name, then jar size smallest→largest (110g, 250g, 500g, 1kg, 3kg…), then blend, then MGO.
+   Size is read from the end of the product name; display only — nothing stored changes. */
+function nameSize(n){
+  const m=String(n||"").match(/^(.*?)\s+(\d+(?:\.\d+)?)\s*(kg|g)s?\b/i);
+  return m?{base:m[1].trim(),g:parseFloat(m[2])*(m[3].toLowerCase()==="kg"?1000:1)}:{base:String(n||"").trim(),g:0};
+}
+function compareGroups(a,b){
+  const x=nameSize(a.name), y=nameSize(b.name);
+  return x.base.localeCompare(y.base)||x.g-y.g||a.name.localeCompare(b.name)||a.blend.localeCompare(b.blend)||a.mgo.localeCompare(b.mgo);
 }
 
 /* ---------- Xero sales forecasting ---------- */

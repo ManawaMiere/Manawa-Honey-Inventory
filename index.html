@@ -2427,6 +2427,7 @@ nav.tabs button.on{background:var(--ink);color:#fff}
   .group>.head>div:nth-child(2){min-width:0;flex:1}
 }
 .lowpill{background:var(--warn);color:#fff;font-size:10px;font-weight:700;padding:2px 7px;border-radius:20px;letter-spacing:.03em}
+.txn-blend{margin-top:3px;display:inline-block}
 .blendtag{background:#EFE7DA;color:#8A5A2B;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:20px;letter-spacing:.02em;vertical-align:middle}
 .mgotag{background:#EAF0E4;color:#4B6B2E;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:20px;letter-spacing:.02em;vertical-align:middle}
 .labline{font-size:11px;color:var(--ok);font-weight:600;margin-top:2px}
@@ -3549,7 +3550,7 @@ function filteredTxns(){
   const toVal=$("#tqTo")?$("#tqTo").value:"";
   let rows=[...state.transactions].sort((a,b)=>new Date(b.added)-new Date(a.added));
   if(f)rows=rows.filter(r=>f==="MOVE"?r.transaction_type.startsWith("MOVE"):r.transaction_type===f);
-  if(q)rows=rows.filter(r=>(r.product_name||"").toLowerCase().includes(q)||(txnBatch(r)||"").toLowerCase().includes(q)||(r.location||"").toLowerCase().includes(q)||(r.team_member||"").toLowerCase().includes(q)||(r.comments||"").toLowerCase().includes(q));
+  if(q)rows=rows.filter(r=>(r.product_name||"").toLowerCase().includes(q)||(txnBatch(r)||"").toLowerCase().includes(q)||(txnBlend(r)||"").toLowerCase().includes(q)||(r.location||"").toLowerCase().includes(q)||(r.team_member||"").toLowerCase().includes(q)||(r.comments||"").toLowerCase().includes(q));
   if(fromVal)rows=rows.filter(r=>new Date(r.added)>=new Date(fromVal+"T00:00:00"));
   if(toVal)rows=rows.filter(r=>new Date(r.added)<=new Date(toVal+"T23:59:59"));
   return rows;
@@ -3665,7 +3666,7 @@ function renderTxns(){
         const dot=l=>`<span class="locdot ${(l||'').trim().toLowerCase()==='waitawa'?'dot-w':'dot-m'}"></span>`;
         return `<tr>
       <td class="small muted" data-l="When">${fmtDate(inn.added)}</td>
-      <td data-l="Product">${esc(inn.product_name)}</td>
+      <td data-l="Product">${esc(inn.product_name)}${txnBlendTag(inn)}</td>
       <td class="small" data-l="Batch">${esc(txnBatch(inn)||'—')}</td>
       <td data-l="Type"><span class="ttype t-MOVEIN">Moved</span></td>
       <td data-l="Qty"><b>${Math.abs(+inn.quantity||0).toLocaleString()}</b></td>
@@ -3683,7 +3684,7 @@ function renderTxns(){
       const afterTxt=b.after==null?'—':(+b.after).toLocaleString();
       return `<tr>
       <td class="small muted" data-l="When">${fmtDate(r.added)}</td>
-      <td data-l="Product">${esc(r.product_name)}</td>
+      <td data-l="Product">${esc(r.product_name)}${txnBlendTag(r)}</td>
       <td class="small" data-l="Batch">${esc(txnBatch(r)||'—')}</td>
       <td data-l="Type"><span class="ttype ${cls(r.transaction_type)}">${esc(typeLabel(r.transaction_type))}</span></td>
       <td class="${(+r.quantity)>=0?'qpos':'qneg'}" data-l="Qty">${(+r.quantity)>=0?'+':''}${(+r.quantity).toLocaleString()}</td>
@@ -3707,12 +3708,12 @@ function exportTxnsXlsx(){
   const rows=filteredTxns();
   if(!rows.length){ toast("Nothing to export with the current search/filter."); return; }
   const ba=computeStockBeforeAfter();
-  const head=["When","Product","Batch","Type","Qty","Stock before","Stock after","Location","By","Note"];
+  const head=["When","Product","Blend","Batch","Type","Qty","Stock before","Stock after","Location","By","Note"];
   const sheet=[head];
   rows.forEach(r=>{
     const b=ba[r.id]||{};
     sheet.push([
-    fmtDate(r.added), r.product_name, txnBatch(r)||"", typeLabel(r.transaction_type),
+    fmtDate(r.added), r.product_name, txnBlend(r)||"", txnBatch(r)||"", typeLabel(r.transaction_type),
     +r.quantity||0, b.before==null?"":b.before, b.after==null?"":b.after, (r.location||'').trim(), r.team_member||"", r.comments||""
   ]);});
   const wb=XLSX.utils.book_new();
@@ -3721,6 +3722,8 @@ function exportTxnsXlsx(){
   XLSX.writeFile(wb,`Manawa_Honey_History_${d}.xlsx`);
   toast(`Excel downloaded (${rows.length} row${rows.length===1?'':'s'}).`);
 }
+function txnBlend(t){ if(t.blend)return t.blend; const p=txnProduct(t); return p&&p.blend?p.blend:""; }
+function txnBlendTag(t){ const b=txnBlend(t); return b?`<div><span class="blendtag txn-blend">${esc(b)}</span></div>`:""; }
 function txnBatch(t){ if(t.batch)return t.batch; const p=state.products.find(x=>x.sku&&x.sku===t.sku); return p?p.batch:""; }
 
 /* ---------- docket: email a single History row via the user's own email app ---------- */

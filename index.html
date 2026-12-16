@@ -2535,6 +2535,11 @@ tr:last-child td{border-bottom:0}
 .movearrow{text-align:center;color:var(--honey-d);font-weight:700;padding:4px 0}
 .preview{background:var(--paper);border:1px dashed var(--line-d);border-radius:10px;padding:10px 12px;font-size:13px;color:var(--muted);margin-bottom:13px}
 .preview b{color:var(--ink)}
+.rest-of-form{display:none}
+.rest-of-form.shown{display:block}
+.rest-of-form.btn{display:none}
+.rest-of-form.btn.shown{display:inline-flex}
+.pick-hint{font-size:13px;color:var(--muted);margin:-4px 0 14px}
 
 /* login */
 .login{max-width:380px;margin:8vh auto 0;background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:30px 26px;box-shadow:var(--sh)}
@@ -4445,19 +4450,24 @@ function openTxn(id,type){
   modal(`<h3 class="disp">${label}</h3><p class="desc">${esc(p.product_name)} · ${esc(p.batch||'no batch')} — ${desc}</p>
   <div class="field"><label>Location</label>
     <div class="seg" id="m-locseg">
-      ${LOCATIONS.map((l,i)=>`<button class="${i===0?'on':''}" data-v="${l}" onclick="segPick(this)">${l}</button>`).join("")}
+      ${LOCATIONS.map((l)=>`<button data-v="${l}" onclick="segPick(this,'${id}','${type}')">${l} (${(+p[l==="Waitawa"?"waitawa":"mataatua"]||0).toLocaleString()})</button>`).join("")}
     </div>
   </div>
+  <p class="pick-hint" id="m-hint">Pick a shed to continue.</p>
+  <div class="rest-of-form" id="m-rest">
   <div class="field"><label>${type==="ADJUSTMENT"?"New counted quantity":"Quantity"}</label><input id="m-qty" type="number" min="0" value="" placeholder="0" oninput="txnPreview('${id}','${type}')"/></div>
   <div class="preview" id="m-prev">Enter a quantity.</div>
   <div class="field"><label>Note / comment</label><input id="m-note" placeholder="optional"/></div>
+  </div>
   <div class="modal-acts"><button class="btn" onclick="closeModal()">Cancel</button>
-  <button class="btn pri" onclick="commitTxn('${id}','${type}')">${label}</button></div>`);
-  modal._loc=LOCATIONS[0];
+  <button class="btn pri rest-of-form" id="m-save" onclick="commitTxn('${id}','${type}')">${label}</button></div>`);
+  modal._loc=null;
 }
-function segPick(b){b.parentElement.querySelectorAll("button").forEach(x=>x.classList.remove("on"));b.classList.add("on");modal._loc=b.dataset.v;
-  const idtype=b.closest(".modal").dataset; }
-function curLoc(){return modal._loc||LOCATIONS[0];}
+function segPick(b,id,type){b.parentElement.querySelectorAll("button").forEach(x=>x.classList.remove("on"));b.classList.add("on");modal._loc=b.dataset.v;
+  const rest=$("#m-rest"),save=$("#m-save"),hint=$("#m-hint");
+  if(rest){ rest.classList.add("shown"); if(save) save.classList.add("shown"); if(hint) hint.style.display="none"; if(id&&type) txnPreview(id,type); }
+}
+function curLoc(){return modal._loc;}
 function txnPreview(id,type){
   const p=state.products.find(x=>x.id===id);const loc=curLoc();const key=loc==="Waitawa"?"waitawa":"mataatua";
   const cur=+p[key]||0;const q=+$("#m-qty").value||0;let res;
@@ -4523,21 +4533,36 @@ async function commitLabel(id){
 function openMove(id){
   const p=state.products.find(x=>x.id===id);
   modal(`<h3 class="disp">Move stock</h3><p class="desc">${esc(p.product_name)} · ${esc(p.batch||'no batch')} — transfer between sheds in one step.</p>
-  <div class="row2">
-    <div class="field"><label>From</label><select id="mv-from" onchange="movePreview('${id}')">
-      <option value="Waitawa">Waitawa · production</option><option value="Mataatua">Mataatua · labelling</option></select></div>
-    <div class="field"><label>To</label><select id="mv-to" onchange="movePreview('${id}')">
-      <option value="Mataatua">Mataatua · labelling</option><option value="Waitawa">Waitawa · production</option></select></div>
+  <div class="field"><label>From</label>
+    <div class="seg" id="mv-fromseg">
+      ${LOCATIONS.map(l=>`<button data-v="${l}" onclick="mvPickFrom(this,'${id}')">${l} (${(+p[l==="Waitawa"?"waitawa":"mataatua"]||0).toLocaleString()})</button>`).join("")}
+    </div>
   </div>
+  <p class="pick-hint" id="mv-hint">Pick which shed you're moving stock FROM.</p>
+  <div class="rest-of-form" id="mv-rest">
+  <div class="field"><label>To</label><input id="mv-to-display" disabled/></div>
   <div class="field"><label>Quantity to move</label><input id="mv-qty" type="number" min="0" placeholder="0" oninput="movePreview('${id}')"/></div>
   <div class="preview" id="mv-prev">Enter a quantity.</div>
   <div class="field"><label>Note / comment</label><input id="mv-note" placeholder="e.g. daily transfer for labelling"/></div>
+  </div>
   <div class="modal-acts"><button class="btn" onclick="closeModal()">Cancel</button>
-  <button class="btn pri" onclick="commitMove('${id}')">Move stock</button></div>`);
+  <button class="btn pri rest-of-form" id="mv-save" onclick="commitMove('${id}')">Move stock</button></div>`);
+  modal._mvFrom=null; modal._mvTo=null;
+}
+function mvPickFrom(b,id){
+  const p=state.products.find(x=>x.id===id);
+  b.parentElement.querySelectorAll("button").forEach(x=>x.classList.remove("on"));
+  b.classList.add("on");
+  modal._mvFrom=b.dataset.v; modal._mvTo=(b.dataset.v==="Waitawa"?"Mataatua":"Waitawa");
+  const tk=modal._mvTo==="Waitawa"?"waitawa":"mataatua";
+  $("#mv-to-display").value=`${modal._mvTo} (${(+p[tk]||0).toLocaleString()})`;
+  $("#mv-rest").classList.add("shown"); $("#mv-save").classList.add("shown"); $("#mv-hint").style.display="none";
+  movePreview(id);
 }
 function movePreview(id){
-  const p=state.products.find(x=>x.id===id);const from=$("#mv-from").value,to=$("#mv-to").value,q=+$("#mv-qty").value||0;
-  if(from===to){$("#mv-prev").innerHTML='<b style="color:var(--warn)">Pick two different sheds.</b>';return;}
+  const p=state.products.find(x=>x.id===id);const from=modal._mvFrom,to=modal._mvTo;
+  if(!from||!to) return;
+  const q=+$("#mv-qty").value||0;
   const fk=from==="Waitawa"?"waitawa":"mataatua",tk=to==="Waitawa"?"waitawa":"mataatua";
   const fa=(+p[fk]||0)-q,ta=(+p[tk]||0)+q;
   const warn=fa<0?' <b style="color:var(--warn)">— not enough at '+esc(from)+'</b>':'';
@@ -4545,8 +4570,8 @@ function movePreview(id){
 }
 async function commitMove(id){
   await refreshProductStock(id);
-  const p=state.products.find(x=>x.id===id);const from=$("#mv-from").value,to=$("#mv-to").value,q=+$("#mv-qty").value||0;
-  if(from===to){toast("Pick two different sheds.");return;}
+  const p=state.products.find(x=>x.id===id);const from=modal._mvFrom,to=modal._mvTo,q=+$("#mv-qty").value||0;
+  if(!from||!to||from===to){toast("Pick a shed to move from.");return;}
   if(q<=0){toast("Enter a quantity.");return;}
   const fk=from==="Waitawa"?"waitawa":"mataatua",tk=to==="Waitawa"?"waitawa":"mataatua";
   if((+p[fk]||0)-q<0){toast(`Only ${(+p[fk]||0).toLocaleString()} at ${from} — can't move ${q.toLocaleString()}. Not saved.`);return;}

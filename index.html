@@ -2405,6 +2405,13 @@ nav.tabs button.on{background:var(--ink);color:#fff}
 .toolbar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
 .chk{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;font-weight:600;color:var(--ink);background:var(--surface);border:1px solid var(--line-d);border-radius:10px;padding:8px 12px;cursor:pointer;user-select:none}
 .chk input{width:16px;height:16px;accent-color:var(--honey-d);cursor:pointer}
+.qrbar{position:sticky;top:64px;z-index:20;display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--honey-d);border-radius:var(--r);padding:10px 12px;margin-bottom:10px;box-shadow:var(--sh)}
+.qrbar .qrcount{font-weight:700;margin-right:auto}
+.qrpick{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;margin:-8px 4px -8px -10px;cursor:pointer}
+.qrpick input{width:20px;height:20px;accent-color:var(--honey-d);cursor:pointer}
+.b-first{display:flex;align-items:center}
+.batch.picked{background:#FFF4D6}
+@media(max-width:680px){.qrbar{top:58px;padding:8px}.qrbar .btn{flex:1 1 40%;justify-content:center;padding-top:8px;padding-bottom:8px}.qrbar .qrcount{flex:1 1 100%}.qrbar .qrcount .muted{display:none}}
 .search{flex:1;min-width:160px;position:relative}
 .search input{width:100%;padding:10px 12px 10px 34px;border:1px solid var(--line-d);border-radius:10px;background:var(--surface)}
 .search svg{position:absolute;left:10px;top:11px;color:var(--muted)}
@@ -2624,10 +2631,11 @@ tr:last-child td{border-bottom:0}
         <option value="mataatua">Mataatua · labelling</option>
       </select>
       <button class="btn" onclick="openScanner()">Scan</button>
-      <button class="btn" onclick="printLabelsVisible()">Labels</button>
+      <button class="btn" id="qrSelBtn" onclick="toggleQrSelect()">QR</button>
       <button class="btn pri" onclick="openBatchAdd()">+ Add batch</button>
       <button class="btn" onclick="openProduct()">+ Add product</button>
     </div>
+    <div id="qrBar" class="qrbar hidden"></div>
     <div id="groups"></div>
   </section>
 
@@ -3491,7 +3499,7 @@ function renderLowAlert(){
 let lowAlertOpen=false;
 function toggleLowAlert(){ lowAlertOpen=!lowAlertOpen; renderLowAlert(); }
 function render(){
-  renderStats(); renderLowAlert();
+  renderStats(); renderLowAlert(); renderQrBar();
   const q=($("#q").value||"").toLowerCase().trim();
   const f=($("#stockFilter")&&$("#stockFilter").value)||"all";
   const hideEmpty=$("#hideEmpty")?$("#hideEmpty").checked:true;
@@ -3525,8 +3533,9 @@ function render(){
   host.innerHTML=groups.map(g=>{
     const open=active||openGroups[g.key];
     const batches=g.items.map(p=>{
-      return `<div class="batch">
-        <div><div class="b-id">${esc(p.batch||'No batch')}</div><div class="b-meta">${esc(p.jar_size||'')}${p.date?' · '+esc(p.date):''}${p.comments?' · 💬 '+esc(p.comments):''}</div></div>
+      const picked=qrSelect&&qrPicked.has(p.id);
+      return `<div class="batch${picked?' picked':''}">
+        <div class="b-first">${qrSelect?`<label class="qrpick" title="Pick for QR labels"><input type="checkbox" aria-label="Pick ${esc(p.product_name)} ${esc(p.batch||'no batch')} for QR labels" ${picked?'checked':''} onchange="toggleQrPick('${p.id}',this.checked)"/></label>`:''}<div><div class="b-id">${esc(p.batch||'No batch')}</div><div class="b-meta">${esc(p.jar_size||'')}${p.date?' · '+esc(p.date):''}${p.comments?' · 💬 '+esc(p.comments):''}</div></div></div>
         <div class="b-loc w"><span class="locdot dot-w"></span>Waitawa <b class="${(+p.waitawa||0)<0?'neg':''}" ${(+p.waitawa||0)<0?'title="Stock is below zero — check recent sales and adjustments"':''}>${(+p.waitawa||0)<0?'⚠ ':''}${(+p.waitawa||0).toLocaleString()}</b></div>
         <div class="b-loc m"><span class="locdot dot-m"></span>Mataatua <b class="${(+p.mataatua||0)<0?'neg':''}" ${(+p.mataatua||0)<0?'title="Stock is below zero — check recent sales and adjustments"':''}>${(+p.mataatua||0)<0?'⚠ ':''}${(+p.mataatua||0).toLocaleString()}</b>${(+p.labelled||0)>0?`<div class="labline">${(+p.labelled||0).toLocaleString()} labelled</div>`:''}</div>
         <div class="b-acts">
@@ -4860,8 +4869,8 @@ async function openLabel(id){
     $("#qrHost").innerHTML=`<img src="${url}" width="200" height="200" alt="QR" style="border:1px solid var(--line);border-radius:12px"/>`;
   }catch(e){ $("#qrHost").innerHTML='<span class="muted small">Couldn\'t generate this label.</span>'; }
 }
-function printLabelsVisible(){
-  // labels for the batches currently shown on the Stock screen (respects search + filters + hide-empty)
+function labelIdsVisible(){
+  // ids of the batches currently shown on the Stock screen (respects search + filters + hide-empty)
   const q=($("#q").value||"").toLowerCase().trim();
   const f=($("#stockFilter")&&$("#stockFilter").value)||"all";
   const hideEmpty=$("#hideEmpty")?$("#hideEmpty").checked:true;
@@ -4873,7 +4882,42 @@ function printLabelsVisible(){
     const passQ=!q||p.product_name.toLowerCase().includes(q)||(p.batch||"").toLowerCase().includes(q);
     return passF&&passQ;
   }).map(p=>p.id);
+  return ids;
+}
+function printLabelsVisible(){
+  // labels for the batches currently shown on the Stock screen (respects search + filters + hide-empty)
+  const ids=labelIdsVisible();
   if(!ids.length){toast("No batches to label with the current filter.");return;}
+  printLabels(ids);
+}
+/* ---------- QR pick mode: tick the batches you want, then print just those ---------- */
+let qrSelect=false, qrPicked=new Set();
+function toggleQrSelect(){
+  qrSelect=!qrSelect;
+  if(!qrSelect) qrPicked.clear();
+  const b=$("#qrSelBtn"); if(b) b.classList.toggle("pri",qrSelect);
+  render();
+}
+function toggleQrPick(id,on){ if(on) qrPicked.add(id); else qrPicked.delete(id); render(); }
+function qrPickAllShown(){ labelIdsVisible().forEach(id=>qrPicked.add(id)); render(); }
+function qrPickClear(){ qrPicked.clear(); render(); }
+function renderQrBar(){
+  const bar=$("#qrBar"); if(!bar) return;
+  if(!qrSelect){ bar.classList.add("hidden"); bar.innerHTML=""; return; }
+  for(const id of [...qrPicked]) if(!state.products.some(p=>p.id===id)) qrPicked.delete(id);
+  const n=qrPicked.size;
+  bar.classList.remove("hidden");
+  bar.innerHTML=`<span class="qrcount">${n} picked for QR labels <span class="muted small">· open a product to tick its batches</span></span>
+    <button class="btn" onclick="qrPickAllShown()">Pick all shown</button>
+    <button class="btn" onclick="qrPickClear()" ${n?'':'disabled'}>Clear</button>
+    <button class="btn pri" onclick="printQrPicked()" ${n?'':'disabled'}>Print ${n||''} label${n===1?'':'s'}</button>
+    <button class="btn" onclick="toggleQrSelect()">Done</button>`;
+}
+function printQrPicked(){
+  if(!qrPicked.size){toast("Tick at least one batch first.");return;}
+  // print in the same order as the Stock list
+  const order=groupProducts().flatMap(g=>g.items.map(p=>p.id));
+  const ids=order.filter(id=>qrPicked.has(id));
   printLabels(ids);
 }
 async function printLabels(ids){

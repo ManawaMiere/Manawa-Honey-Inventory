@@ -2407,6 +2407,11 @@ nav.tabs button.on{background:var(--ink);color:#fff}
 .chk input{width:16px;height:16px;accent-color:var(--honey-d);cursor:pointer}
 .qrbar{position:sticky;top:64px;z-index:20;display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--honey-d);border-radius:var(--r);padding:10px 12px;margin-bottom:10px;box-shadow:var(--sh)}
 .qrbar .qrcount{font-weight:700;margin-right:auto}
+.boxhelp{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;font-size:13px;color:var(--muted)}
+.field .boxhelp input{width:72px;flex:0 0 72px;min-height:40px;padding:6px 8px}
+.boxhelp .boxlead{font-weight:600;color:var(--ink)}
+.boxhelp .boxtot{font-weight:700;color:var(--ink)}
+.boxhelp.hidden{display:none}
 .qrpick{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;margin:-8px 4px -8px -10px;cursor:pointer}
 .qrpick input{width:20px;height:20px;accent-color:var(--honey-d);cursor:pointer}
 .b-first{display:flex;align-items:center}
@@ -2566,7 +2571,7 @@ tr:last-child td{border-bottom:0}
 .ava{width:32px;height:32px;border-radius:9px;background:var(--paper);display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--honey-d)}
 
 /* toast */
-#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;padding:11px 18px;border-radius:30px;font-size:14px;font-weight:500;opacity:0;transition:.25s;z-index:90;box-shadow:0 6px 20px rgba(0,0,0,.25);max-width:90vw}
+#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;padding:11px 18px;border-radius:30px;font-size:14px;font-weight:500;opacity:0;transition:.25s;z-index:90;box-shadow:0 6px 20px rgba(0,0,0,.25);max-width:90vw;pointer-events:none} /* never block taps, even while invisible */
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .empty{text-align:center;color:var(--muted);padding:40px 20px}
 .empty b{display:block;color:var(--ink);font-family:Fraunces;font-size:17px;margin-bottom:4px}
@@ -4306,11 +4311,11 @@ function openProduct(id){
       <datalist id="batchOptions">${[...new Set(state.products.map(x=>x.batch).filter(Boolean))].sort().map(x=>`<option value="${esc(x)}">`).join("")}</datalist></div>
     <div class="field"><label>Date</label><input id="m-date" type="date" value="${f('date')}"/></div>
   </div>
-  <div class="field"><label>Jar / size</label><input id="m-jar" list="jarOptions" value="${f('jar_size')}" placeholder="Pick or type a size"/>
+  <div class="field"><label>Jar / size</label><input id="m-jar" list="jarOptions" value="${f('jar_size')}" placeholder="Pick or type a size" oninput="boxRefresh()" onchange="boxRefresh()"/>
       <datalist id="jarOptions">${[...new Set(state.products.map(x=>x.jar_size).filter(Boolean))].sort().map(j=>`<option value="${esc(j)}">`).join("")}</datalist></div>
   <div class="row2">
-    <div class="field"><label><span class="locdot dot-w"></span>Waitawa qty</label><input id="m-w" type="number" value="${p?(+p.waitawa||0):0}"/></div>
-    <div class="field"><label><span class="locdot dot-m"></span>Mataatua qty</label><input id="m-m" type="number" value="${p?(+p.mataatua||0):0}"/></div>
+    <div class="field"><label><span class="locdot dot-w"></span>Waitawa qty</label><input id="m-w" type="number" value="${p?(+p.waitawa||0):0}"/>${boxHelper("m-w","","m-jar")}</div>
+    <div class="field"><label><span class="locdot dot-m"></span>Mataatua qty</label><input id="m-m" type="number" value="${p?(+p.mataatua||0):0}"/>${boxHelper("m-m","","m-jar")}</div>
   </div>
   <div class="row2">
     <div class="field"><label>Original stock</label><input id="m-orig" type="number" value="${p?(+p.original_stock||0):0}"/><div class="small muted" style="margin-top:5px">Starting quantity (reference). Leave 0 on a new batch to use the current total.</div></div>
@@ -4338,7 +4343,7 @@ function openProduct(id){
     ${p?`<button class="btn danger" onclick="deleteProduct('${p.id}')">Delete</button>`:''}
     <button class="btn" onclick="closeModal()">Cancel</button>
     <button class="btn pri" onclick="saveProduct('${id||''}')">${p?'Save changes':'Add product'}</button>
-  </div>`);
+  </div>`);  boxInit();
 }
 /* Top up the Labelled field by an amount, clamped to the Mataatua qty. */
 function addLabelled(){
@@ -4436,7 +4441,7 @@ function sizeFromName(name){
 }
 function onProductNameChange(){
   const name=($("#m-name").value||"").trim();
-  if($("#m-jar")&&!$("#m-jar").value.trim()){ const sz=sizeFromName(name); if(sz) $("#m-jar").value=sz; }
+  if($("#m-jar")&&!$("#m-jar").value.trim()){ const sz=sizeFromName(name); if(sz){ $("#m-jar").value=sz; boxRefresh(); } }
   const matches=state.products.filter(x=>x.product_name===name);
   if(matches.length){
     $("#m-min").value=productThreshold(matches);
@@ -4451,6 +4456,56 @@ async function deleteProduct(id){
   closeModal(); render(); toast("Deleted.");
 }
 
+/* ---------- Boxes → jars helper ----------
+   Jars per box by jar size. Stock is always saved as jars; this only fills in the jar quantity.
+   To add or change a size, edit this list. Sizes not listed get no helper. */
+const BOX_SIZES = { "110g":84, "250g":12, "500g":12 };
+function boxSize(jar){ return BOX_SIZES[String(jar||"").toLowerCase().replace(/\s+/g,"")]||0; }
+/* targetId = the jar quantity input it fills; jar = fixed size, or jarSrc = id of an input holding the size */
+function boxHelper(targetId, jar, jarSrc){
+  const n=boxSize(jarSrc?"":jar);
+  return `<div class="boxhelp${(n||jarSrc)?'':' hidden'}" id="${targetId}-bx" data-target="${targetId}" data-jar="${esc(jar||'')}" data-jarsrc="${jarSrc||''}">
+    <span class="boxlead">or</span><input type="number" min="0" inputmode="numeric" id="${targetId}-bxn" placeholder="0" aria-label="Boxes" oninput="boxCalc('${targetId}')"/>
+    <span id="${targetId}-bxl">boxes of ${n||'?'}</span> +
+    <input type="number" min="0" inputmode="numeric" id="${targetId}-bxj" placeholder="0" aria-label="Loose jars" oninput="boxCalc('${targetId}')"/>
+    jars <span class="boxtot" id="${targetId}-bxt"></span></div>`;
+}
+function boxJar(h){ return h.dataset.jarsrc ? (($("#"+h.dataset.jarsrc)||{}).value||"") : h.dataset.jar; }
+function boxInit(){
+  // typing straight into a jar quantity box clears its boxes fields so the two never disagree
+  document.querySelectorAll("#modalHost .boxhelp").forEach(h=>{
+    const t=$("#"+h.dataset.target); if(!t||t._boxBound) return; t._boxBound=true;
+    t.addEventListener("input",e=>{ if(e.isTrusted){ $("#"+h.id+"n").value=""; $("#"+h.id+"j").value=""; $("#"+h.id+"t").textContent=""; } });
+  });
+  boxRefresh();
+}
+function boxRefresh(){
+  document.querySelectorAll("#modalHost .boxhelp").forEach(h=>{
+    const n=boxSize(boxJar(h));
+    h.classList.toggle("hidden",!n);
+    $("#"+h.id+"l").textContent="boxes of "+(n||"?");
+    if(!n){ $("#"+h.id+"n").value=""; $("#"+h.id+"j").value=""; $("#"+h.id+"t").textContent=""; }
+    else if($("#"+h.id+"n").value!==""||$("#"+h.id+"j").value!=="") boxCalc(h.dataset.target);
+  });
+}
+function boxCalc(targetId){
+  const h=$("#"+targetId+"-bx"); if(!h) return;
+  const n=boxSize(boxJar(h)); if(!n) return;
+  const b=Math.max(0,Math.floor(+$("#"+targetId+"-bxn").value||0)), j=Math.max(0,Math.floor(+$("#"+targetId+"-bxj").value||0));
+  const tot=b*n+j, t=$("#"+targetId);
+  $("#"+targetId+"-bxt").textContent= (b||j) ? "= "+tot.toLocaleString()+" jars" : "";
+  if(t && (b||j)){ t.value=tot; t.dispatchEvent(new Event("input")); }
+}
+/* "2 boxes + 3 jars" for the History note, only when the boxes fields produced the quantity */
+function boxNote(targetId){
+  const h=$("#"+targetId+"-bx"); if(!h||h.classList.contains("hidden")) return "";
+  const n=boxSize(boxJar(h)); const b=Math.floor(+$("#"+targetId+"-bxn").value||0), j=Math.floor(+$("#"+targetId+"-bxj").value||0);
+  if(!n||!b) return "";
+  if(b*n+j!==(+$("#"+targetId).value||0)) return "";
+  return `${b} box${b===1?'':'es'} of ${n}${j?` + ${j} jar${j===1?'':'s'}`:''}`;
+}
+function joinNote(note,bn){ return [note,bn].filter(Boolean).join(" · "); }
+
 /* ---------- IN / OUT / ADJUSTMENT modal ---------- */
 function openTxn(id,type){
   const p=state.products.find(x=>x.id===id);
@@ -4464,13 +4519,13 @@ function openTxn(id,type){
   </div>
   <p class="pick-hint" id="m-hint">Pick a shed to continue.</p>
   <div class="rest-of-form" id="m-rest">
-  <div class="field"><label>${type==="ADJUSTMENT"?"New counted quantity":"Quantity"}</label><input id="m-qty" type="number" min="0" value="" placeholder="0" oninput="txnPreview('${id}','${type}')"/></div>
+  <div class="field"><label>${type==="ADJUSTMENT"?"New counted quantity":"Quantity"}</label><input id="m-qty" type="number" min="0" value="" placeholder="0" oninput="txnPreview('${id}','${type}')"/>${boxHelper("m-qty",p.jar_size)}</div>
   <div class="preview" id="m-prev">Enter a quantity.</div>
   <div class="field"><label>Note / comment</label><input id="m-note" placeholder="optional"/></div>
   </div>
   <div class="modal-acts"><button class="btn" onclick="closeModal()">Cancel</button>
   <button class="btn pri rest-of-form" id="m-save" onclick="commitTxn('${id}','${type}')">${label}</button></div>`);
-  modal._loc=null;
+  modal._loc=null; boxInit();
 }
 function segPick(b,id,type){b.parentElement.querySelectorAll("button").forEach(x=>x.classList.remove("on"));b.classList.add("on");modal._loc=b.dataset.v;
   const rest=$("#m-rest"),save=$("#m-save"),hint=$("#m-hint");
@@ -4499,7 +4554,7 @@ async function commitTxn(id,type){
     p.labelled=Math.max(0,Math.min(+p.labelled||0, +p.mataatua||0));
   }
   const tx={id:uid("t"),sku:p.sku,product_name:p.product_name,batch:p.batch||"",added:nowISO(),transaction_type:type,
-    entered_quantity:entered,quantity:delta,location:loc,team_member:curUser.username,comments:$("#m-note").value.trim()};
+    entered_quantity:entered,quantity:delta,location:loc,team_member:curUser.username,comments:joinNote($("#m-note").value.trim(),boxNote("m-qty"))};
   state.transactions.unshift(tx);
   await persistProduct(p); await persistTxns([tx]);
   let jarNote="";
@@ -4550,13 +4605,13 @@ function openMove(id){
   <p class="pick-hint" id="mv-hint">Pick which shed you're moving stock FROM.</p>
   <div class="rest-of-form" id="mv-rest">
   <div class="field"><label>To</label><input id="mv-to-display" disabled/></div>
-  <div class="field"><label>Quantity to move</label><input id="mv-qty" type="number" min="0" placeholder="0" oninput="movePreview('${id}')"/></div>
+  <div class="field"><label>Quantity to move</label><input id="mv-qty" type="number" min="0" placeholder="0" oninput="movePreview('${id}')"/>${boxHelper("mv-qty",p.jar_size)}</div>
   <div class="preview" id="mv-prev">Enter a quantity.</div>
   <div class="field"><label>Note / comment</label><input id="mv-note" placeholder="e.g. daily transfer for labelling"/></div>
   </div>
   <div class="modal-acts"><button class="btn" onclick="closeModal()">Cancel</button>
   <button class="btn pri rest-of-form" id="mv-save" onclick="commitMove('${id}')">Move stock</button></div>`);
-  modal._mvFrom=null; modal._mvTo=null;
+  modal._mvFrom=null; modal._mvTo=null; boxInit();
 }
 function mvPickFrom(b,id){
   const p=state.products.find(x=>x.id===id);
@@ -4587,7 +4642,7 @@ async function commitMove(id){
   p[fk]=(+p[fk]||0)-q; p[tk]=(+p[tk]||0)+q;
   // moving jars OUT of Mataatua may remove some labelled ones; keep labelled ≤ Mataatua (new arrivals are unlabelled)
   p.labelled=Math.max(0,Math.min(+p.labelled||0, +p.mataatua||0));
-  const t=nowISO(),note=$("#mv-note").value.trim();
+  const t=nowISO(),note=joinNote($("#mv-note").value.trim(),boxNote("mv-qty"));
   const out={id:uid("t"),sku:p.sku,product_name:p.product_name,batch:p.batch||"",added:t,transaction_type:"MOVE OUT",entered_quantity:q,quantity:-q,location:from,team_member:curUser.username,comments:note};
   const inn={id:uid("t"),sku:p.sku,product_name:p.product_name,batch:p.batch||"",added:t,transaction_type:"MOVE IN",entered_quantity:q,quantity:q,location:to,team_member:curUser.username,comments:note};
   state.transactions.unshift(inn,out);

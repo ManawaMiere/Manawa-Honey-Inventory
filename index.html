@@ -2571,6 +2571,8 @@ tr:last-child td{border-bottom:0}
 .ava{width:32px;height:32px;border-radius:9px;background:var(--paper);display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--honey-d)}
 
 /* toast */
+.appver{color:var(--muted);font-size:12px}
+footer.appver{text-align:center;padding:18px 16px 28px}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;padding:11px 18px;border-radius:30px;font-size:14px;font-weight:500;opacity:0;transition:.25s;z-index:90;box-shadow:0 6px 20px rgba(0,0,0,.25);max-width:90vw;pointer-events:none} /* never block taps, even while invisible */
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .empty{text-align:center;color:var(--muted);padding:40px 20px}
@@ -2807,6 +2809,7 @@ tr:last-child td{border-bottom:0}
   </section>
 </div>
 
+<footer id="appVer" class="appver"></footer>
 <div id="modalHost"></div>
 <div id="toast"></div>
 
@@ -2822,6 +2825,12 @@ const SEED = {"products":[],"transactions":[]};
    your row-level security controls access. Do NOT paste the
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
+/* App version — bump both with every change (also in the file name and CHANGELOG). */
+const APP_VERSION = "v1.6", APP_DATE = "2026-12-21";
+function appVersionText(){
+  const d=new Date(APP_DATE+"T00:00:00");
+  return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
+}
 const BUILTIN_CLOUD = {
   url: "https://mbitzetcopjludhnjleb.supabase.co",
   key: "sb_publishable_h0GjFO2XPTdMkakCsdfpzg_qc3M-jIu"
@@ -5090,6 +5099,7 @@ function openScanUnknown(text){
 
 /* ---------- boot ---------- */
 (async function(){
+  ["appVer"].forEach(id=>{ const el=document.getElementById(id); if(el) el.textContent=appVersionText(); });
   await initStore();
   const sess=JSON.parse(localStorage.getItem(SS_USER)||sessionStorage.getItem(SS_USER)||"null");
   if(sess){const u=state.users.find(x=>x.id===sess.id);if(u){curUser=u;showApp();return;}}

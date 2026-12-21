@@ -2572,6 +2572,13 @@ tr:last-child td{border-bottom:0}
 
 /* toast */
 .appver{color:var(--muted);font-size:12px}
+.dc-sec{border-top:1px solid var(--line);padding:10px 0}
+.dc-sec:first-child{border-top:0}
+.dc-head{display:flex;justify-content:space-between;align-items:center;font-weight:600;gap:8px}
+.dc-n{min-width:28px;text-align:center;border-radius:20px;padding:2px 8px;font-size:12.5px;background:var(--line);color:var(--ink)}
+.dc-n.bad{background:var(--warn-bg);color:var(--warn)}
+.dc-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0 6px 10px;font-size:13.5px}
+.dc-row .muted{font-size:12.5px}
 footer.appver{text-align:center;padding:18px 16px 28px}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;padding:11px 18px;border-radius:30px;font-size:14px;font-weight:500;opacity:0;transition:.25s;z-index:90;box-shadow:0 6px 20px rgba(0,0,0,.25);max-width:90vw;pointer-events:none} /* never block taps, even while invisible */
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
@@ -2768,6 +2775,11 @@ footer.appver{text-align:center;padding:18px 16px 28px}
       <p class="sub">Set a product's reorder point (low-stock alert) across all of its batches in one go.</p>
       <button class="btn pri" onclick="openProductReorder()">Change reorder point</button>
     </div>
+    <div class="panel" id="dataCheckPanel">
+      <h3 class="disp">Data check</h3>
+      <p class="sub">Batches that look wrong. This only lists them — tap <b>Open</b> to fix one in its Edit form.</p>
+      <div id="dataCheckOut"></div>
+    </div>
     <div class="panel">
       <h3 class="disp">Low-stock email</h3>
       <p class="sub">Email a low-stock report to whoever you choose. Needs the one-time email setup (see the guide).</p>
@@ -2827,7 +2839,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.7", APP_DATE = "2026-12-21";
+const APP_VERSION = "v1.8", APP_DATE = "2026-12-21";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -3553,6 +3565,7 @@ function renderLowAlert(){
 }
 let lowAlertOpen=false;
 function toggleLowAlert(){ lowAlertOpen=!lowAlertOpen; renderLowAlert(); }
+let stockShownIds=[];
 function render(){
   renderStats(); renderLowAlert(); renderQrBar();
   const q=($("#q").value||"").toLowerCase().trim();
@@ -3580,6 +3593,8 @@ function render(){
       labelled:items.reduce((s,x)=>s+(+x.labelled||0),0),
       grand:items.reduce((s,x)=>s+total(x),0)};
   }).filter(Boolean);
+  stockShownIds=groups.flatMap(g=>g.items.map(p=>p.id));   // exactly what the list shows (QR "Pick all shown" uses this)
+  if(tab==="settings") renderDataCheck();
   const host=$("#groups");
   if(!groups.length){
     const msg=f==="zero"?"No empty batches — nothing is at 0 jars.":f==="low"?"Nothing is low on stock.":f==="instock"?"No batches in stock.":f==="waitawa"?"No stock at Waitawa (production).":f==="mataatua"?"No stock at Mataatua (labelling).":dropEmpty?"All batches are sold out and hidden — untick \u201cHide sold-out batches\u201d to see them.":"Try a different search, or add a product.";
@@ -4028,6 +4043,7 @@ async function delUser(id){
 
 /* ---------- settings ---------- */
 function renderSettings(){
+  renderDataCheck();
   const saved=JSON.parse(localStorage.getItem(LS_CFG)||"null")||{};
   const builtinOn=!!(BUILTIN_CLOUD.url&&BUILTIN_CLOUD.key);
   const active = (saved.url&&saved.key)?saved:(builtinOn?BUILTIN_CLOUD:{});
@@ -4976,19 +4992,35 @@ async function openLabel(id){
   }catch(e){ $("#qrHost").innerHTML='<span class="muted small">Couldn\'t generate this label.</span>'; }
 }
 function labelIdsVisible(){
-  // ids of the batches currently shown on the Stock screen (respects search + filters + hide-empty)
-  const q=($("#q").value||"").toLowerCase().trim();
-  const f=($("#stockFilter")&&$("#stockFilter").value)||"all";
-  const hideEmpty=$("#hideEmpty")?$("#hideEmpty").checked:true;
-  const dropEmpty=hideEmpty&&f!=="zero"&&f!=="low";
-  const lowNames=new Set(groupProducts().filter(g=>g.low).map(g=>g.name));
-  const ids=state.products.filter(p=>{
-    if(dropEmpty&&total(p)===0)return false;
-    const passF=f==="instock"?total(p)>0:f==="zero"?total(p)===0:f==="low"?lowNames.has(p.product_name):f==="waitawa"?(+p.waitawa||0)>0:f==="mataatua"?(+p.mataatua||0)>0:true;
-    const passQ=!q||p.product_name.toLowerCase().includes(q)||(p.batch||"").toLowerCase().includes(q);
-    return passF&&passQ;
-  }).map(p=>p.id);
-  return ids;
+  // ids of the batches the Stock list is showing right now (same search + filter + hide-empty as the screen)
+  return stockShownIds.slice();
+}
+/* ---------- Data check (read-only): lists batches that look wrong ---------- */
+function dataCheckIssues(){
+  const ps=state.products||[];
+  const neg=ps.filter(p=>(+p.waitawa||0)<0||(+p.mataatua||0)<0);
+  const lab=ps.filter(p=>(+p.labelled||0)>Math.max(0,+p.mataatua||0));   // a negative Mataatua with 0 labelled is listed under "below zero" only
+  const byKey={};
+  ps.forEach(p=>{ const k=[p.product_name,p.batch,p.jar_size,p.blend,p.mgo].map(x=>String(x||"").trim()).join("|"); (byKey[k]=byKey[k]||[]).push(p); });
+  const dup=Object.values(byKey).filter(a=>a.length>1).flat();
+  const size=ps.filter(p=>!/^\d+(\.\d+)?(g|kg)$/.test(String(p.jar_size||"").trim()));
+  return [
+    {key:"neg",title:"Stock below zero",help:"Waitawa or Mataatua is negative — usually a sale or move recorded before stock was entered.",list:neg},
+    {key:"lab",title:"Labelled more than Mataatua",help:"Labelled jars can't be more than the jars at Mataatua.",list:lab},
+    {key:"dup",title:"Duplicate batches",help:"Same name, batch, size, blend and MGO. Delete one, or change its batch if they really differ.",list:dup},
+    {key:"size",title:"Jar size written differently",help:"Sizes should look like 250g or 3kg. Others won't match empty-jar deduction or the boxes helper.",list:size}
+  ];
+}
+function renderDataCheck(){
+  const host=$("#dataCheckOut"); if(!host) return;
+  const checks=dataCheckIssues(), total=checks.reduce((s,c)=>s+c.list.length,0);
+  if(!total){ host.innerHTML=`<div class="small" style="color:var(--ok);font-weight:600">All clear — nothing found.</div>`; return; }
+  host.innerHTML=checks.map(c=>`<div class="dc-sec">
+    <div class="dc-head"><span>${esc(c.title)}</span><span class="dc-n${c.list.length?' bad':''}">${c.list.length}</span></div>
+    ${c.list.length?`<div class="small muted" style="margin:2px 0 4px">${esc(c.help)}</div>`+c.list.map(p=>`<div class="dc-row"><div><b>${esc(p.product_name)}</b> · ${esc(p.batch||'no batch')}${p.jar_size?' · '+esc(p.jar_size):''}${p.blend?' · '+esc(p.blend):''}${p.mgo?' · MGO '+esc(p.mgo):''}
+      <div class="muted">Waitawa ${(+p.waitawa||0).toLocaleString()} · Mataatua ${(+p.mataatua||0).toLocaleString()} · Labelled ${(+p.labelled||0).toLocaleString()}</div></div>
+      <button class="btn sm" onclick="openProduct('${p.id}')">Open</button></div>`).join(""):''}
+  </div>`).join("");
 }
 /* ---------- QR pick mode: tick the batches you want, then print just those ---------- */
 let qrSelect=false, qrPicked=new Set();

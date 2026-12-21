@@ -2772,6 +2772,7 @@ footer.appver{text-align:center;padding:18px 16px 28px}
       <h3 class="disp">Low-stock email</h3>
       <p class="sub">Email a low-stock report to whoever you choose. Needs the one-time email setup (see the guide).</p>
       <label class="chk" style="margin-bottom:10px;width:100%"><input type="checkbox" id="ls-enabled"/> Send low-stock emails automatically (once a day when something's low)</label>
+      <p class="small muted" style="margin:-4px 0 12px">Automatic emails need the email function on the server, which isn't set up yet. Use <b>Send report now</b> for now.</p>
       <div class="field"><label>Send to (comma-separated for more than one)</label><input id="ls-to" type="text" placeholder="orders@manawahoney.co.nz"/></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <button class="btn pri" onclick="saveEmailSettings()">Save recipient</button>
@@ -2826,7 +2827,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.6", APP_DATE = "2026-12-21";
+const APP_VERSION = "v1.7", APP_DATE = "2026-12-21";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -4202,11 +4203,12 @@ async function xeroSyncNow(){
 }
 function autoLowStockEmail(){
   if(mode!=="cloud"||!sb) return;
+  if(getSetting("low_stock_enabled","true")==="false") return;   // box unticked: don't call the email function at all
   if(!groupProducts().some(g=>g.low)) return;
   const today=new Date().toISOString().slice(0,10);
   if(localStorage.getItem("manawa_ls_lastauto")===today) return;
   localStorage.setItem("manawa_ls_lastauto",today);
-  sendLowStockNow(false);   // the function double-checks the enabled flag and its own daily guard
+  sendLowStockNow(false);   // the server function (send-low-stock) also checks the flag and its own daily guard
 }
 let deferredPrompt=null;
 function isStandalone(){ return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone===true; }
@@ -4987,12 +4989,6 @@ function labelIdsVisible(){
     return passF&&passQ;
   }).map(p=>p.id);
   return ids;
-}
-function printLabelsVisible(){
-  // labels for the batches currently shown on the Stock screen (respects search + filters + hide-empty)
-  const ids=labelIdsVisible();
-  if(!ids.length){toast("No batches to label with the current filter.");return;}
-  printLabels(ids);
 }
 /* ---------- QR pick mode: tick the batches you want, then print just those ---------- */
 let qrSelect=false, qrPicked=new Set();

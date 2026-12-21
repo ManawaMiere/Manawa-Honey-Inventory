@@ -2854,7 +2854,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.14", APP_DATE = "2026-12-21";
+const APP_VERSION = "v1.15", APP_DATE = "2026-12-21";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -2884,6 +2884,15 @@ const esc=s=>(s==null?"":String(s)).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt
 function toast(m,ms){const t=$("#toast");t.textContent=m;t.classList.add("show");clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove("show"),ms||2200);}
 async function sha256(s){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
 const total=p=>(+p.waitawa||0)+(+p.mataatua||0);
+/* Labelled jars are tracked per shed: `labelled` = at Mataatua, `labelled_waitawa` = at Waitawa.
+   Each can never be more than that shed's stock. */
+const LAB_KEY={waitawa:"labelled_waitawa", mataatua:"labelled"};
+const labAt=(p,shedKey)=>+p[LAB_KEY[shedKey]]||0;
+const labTotal=p=>(+p.labelled||0)+(+p.labelled_waitawa||0);
+function clampLabels(p){
+  p.labelled=Math.max(0,Math.min(+p.labelled||0, Math.max(0,+p.mataatua||0)));
+  p.labelled_waitawa=Math.max(0,Math.min(+p.labelled_waitawa||0, Math.max(0,+p.waitawa||0)));
+}
 const isLow=p=>(+p.min_stock_alert||0)>0 && total(p)<(+p.min_stock_alert||0);
 function nowISO(){return new Date().toISOString();}
 function fmtDate(d){const x=new Date(d);return isNaN(x)?esc(d):x.toLocaleString("en-NZ", {year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",hour12:true}).replace(/\b(am|pm)\b/i,m=>m.toLowerCase());}
@@ -3082,12 +3091,12 @@ async function refreshProductStock(id){
   if(mode!=="cloud"||!sb||queue.length) return;
   try{
     const r=await Promise.race([
-      sb.from("products").select("waitawa,mataatua,labelled").eq("id",id).maybeSingle(),
+      sb.from("products").select("waitawa,mataatua,labelled,labelled_waitawa").eq("id",id).maybeSingle(),
       new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),4000))
     ]);
     if(!r||r.error||!r.data) return;
     const p=state.products.find(x=>x.id===id); if(!p) return;
-    p.waitawa=+r.data.waitawa||0; p.mataatua=+r.data.mataatua||0; p.labelled=+r.data.labelled||0;
+    p.waitawa=+r.data.waitawa||0; p.mataatua=+r.data.mataatua||0; p.labelled=+r.data.labelled||0; p.labelled_waitawa=+r.data.labelled_waitawa||0;
   }catch(e){ /* offline or slow — keep the local numbers */ }
 }
 async function persistJar(j){ if(mode==="cloud") await cloudWrite({kind:"upsert",table:"jars",payload:j}); else saveLocal(); }
@@ -3401,11 +3410,11 @@ async function confirmPending(id){
   } else {
     p={ id:uid("p"), sku:uid("sku"), product_name:r.product_name||"Unnamed product", batch:r.batch_no||"",
         jar_size:normSize(r.jar_size), blend:r.blend||"", mgo:r.mgo||"", original_stock:qty, min_stock_alert:0,
-        waitawa:0, mataatua:0, labelled:0, comments:"Created from a Shed Records pending movement.", date:"" };
+        waitawa:0, mataatua:0, labelled:0, labelled_waitawa:0, comments:"Created from a Shed Records pending movement.", date:"" };
     p[locKey]=qty;
     state.products.push(p);
   }
-  if(locKey==="mataatua") p.labelled=Math.max(0,Math.min(+p.labelled||0,+p.mataatua||0));
+  clampLabels(p);
   const tx={id:uid("t"),sku:p.sku,product_name:p.product_name,batch:p.batch||"",added:nowISO(),transaction_type:"IN",
     entered_quantity:qty,quantity:qty,location:locKey==="waitawa"?"Waitawa":"Mataatua",team_member:curUser.username,
     comments:`Confirmed from Shed Records — batch ${r.batch_no||"—"}${r.submitted_by?`, submitted by ${r.submitted_by}`:""}`};
@@ -3440,7 +3449,7 @@ function groupProducts(list){
       name, blend, mgo, key:name+"|||"+blend+"|||"+mgo, items,
       waitawa:items.reduce((s,x)=>s+(+x.waitawa||0),0),
       mataatua:items.reduce((s,x)=>s+(+x.mataatua||0),0),
-      labelled:items.reduce((s,x)=>s+(+x.labelled||0),0),
+      labelled:items.reduce((s,x)=>s+labTotal(x),0),
       grand, threshold,
       low: threshold>0 && grand<=threshold
     };
@@ -3696,7 +3705,7 @@ function render(){
     return {name:g.name,blend:g.blend,mgo:g.mgo,key:g.key,items,threshold:g.threshold,low:g.low,
       waitawa:items.reduce((s,x)=>s+(+x.waitawa||0),0),
       mataatua:items.reduce((s,x)=>s+(+x.mataatua||0),0),
-      labelled:items.reduce((s,x)=>s+(+x.labelled||0),0),
+      labelled:items.reduce((s,x)=>s+labTotal(x),0),
       grand:items.reduce((s,x)=>s+total(x),0)};
   }).filter(Boolean);
   stockShownIds=groups.flatMap(g=>g.items.map(p=>p.id));   // exactly what the list shows (QR "Pick all shown" uses this)
@@ -3712,7 +3721,7 @@ function render(){
       const picked=qrSelect&&qrPicked.has(p.id);
       return `<div class="batch${picked?' picked':''}">
         <div class="b-first">${qrSelect?`<label class="qrpick" title="Pick for QR labels"><input type="checkbox" aria-label="Pick ${esc(p.product_name)} ${esc(p.batch||'no batch')} for QR labels" ${picked?'checked':''} onchange="toggleQrPick('${p.id}',this.checked)"/></label>`:''}<div><div class="b-id">${esc(p.batch||'No batch')}</div><div class="b-meta">${esc(p.jar_size||'')}${p.date?' · '+esc(p.date):''}${p.comments?' · 💬 '+esc(p.comments):''}</div></div></div>
-        <div class="b-loc w"><span class="locdot dot-w"></span>Waitawa <b class="${(+p.waitawa||0)<0?'neg':''}" ${(+p.waitawa||0)<0?'title="Stock is below zero — check recent sales and adjustments"':''}>${(+p.waitawa||0)<0?'⚠ ':''}${(+p.waitawa||0).toLocaleString()}</b></div>
+        <div class="b-loc w"><span class="locdot dot-w"></span>Waitawa <b class="${(+p.waitawa||0)<0?'neg':''}" ${(+p.waitawa||0)<0?'title="Stock is below zero — check recent sales and adjustments"':''}>${(+p.waitawa||0)<0?'⚠ ':''}${(+p.waitawa||0).toLocaleString()}</b>${labAt(p,'waitawa')>0?`<div class="labline">${labAt(p,'waitawa').toLocaleString()} labelled</div>`:''}</div>
         <div class="b-loc m"><span class="locdot dot-m"></span>Mataatua <b class="${(+p.mataatua||0)<0?'neg':''}" ${(+p.mataatua||0)<0?'title="Stock is below zero — check recent sales and adjustments"':''}>${(+p.mataatua||0)<0?'⚠ ':''}${(+p.mataatua||0).toLocaleString()}</b>${(+p.labelled||0)>0?`<div class="labline">${(+p.labelled||0).toLocaleString()} labelled</div>`:''}</div>
         <div class="b-acts">
           <button class="btn sm pri" onclick="openMove('${p.id}')">Move</button>
@@ -4489,7 +4498,7 @@ async function saveBatchAdd(){
     if(existing){ await refreshProductStock(existing.id); existing[key]=(+existing[key]||0)+line.units; await persistProduct(existing); updated++; }
     else{
       const rec={id:uid("p"),sku:uid("sku"),product_name:line.name,batch,date,blend,mgo,jar_size:line.size,
-        waitawa:key==="waitawa"?line.units:0, mataatua:key==="mataatua"?line.units:0, labelled:0,
+        waitawa:key==="waitawa"?line.units:0, mataatua:key==="mataatua"?line.units:0, labelled:0, labelled_waitawa:0,
         original_stock:line.units, min_stock_alert:src?(+src.min_stock_alert||0):0,
         comments:""};
       state.products.push(rec); await persistProduct(rec); added++;
@@ -4519,14 +4528,19 @@ function openProduct(id){
     <div class="field"><label><span class="locdot dot-m"></span>Mataatua qty</label><input id="m-m" type="number" value="${p?(+p.mataatua||0):0}"/>${boxHelper("m-m","","m-jar")}</div>
   </div>
   <div class="row2">
-    <div class="field"><label>Original stock</label><input id="m-orig" type="number" value="${p?(+p.original_stock||0):0}"/><div class="small muted" style="margin-top:5px">Starting quantity (reference). Leave 0 on a new batch to use the current total.</div></div>
-    <div class="field"><label>Labelled (of Mataatua)</label><input id="m-lab" type="number" value="${p?(+p.labelled||0):0}"/>
+    <div class="field"><label>Labelled at Waitawa</label><input id="m-labw" type="number" value="${p?(+p.labelled_waitawa||0):0}"/>
+      <div style="display:flex;gap:8px;margin-top:6px">
+        <input id="m-labw-add" type="number" min="0" placeholder="add amount…" style="flex:1"/>
+        <button type="button" class="btn sm" onclick="addLabelled('w')">Add</button>
+      </div></div>
+    <div class="field"><label>Labelled at Mataatua</label><input id="m-lab" type="number" value="${p?(+p.labelled||0):0}"/>
       <div style="display:flex;gap:8px;margin-top:6px">
         <input id="m-lab-add" type="number" min="0" placeholder="add amount…" style="flex:1"/>
-        <button type="button" class="btn sm" onclick="addLabelled()">Add</button>
-      </div>
-      <div class="small muted" style="margin-top:5px">How many Mataatua jars are labelled and ready to sell. <b>Add</b> tops up the total above; it can't exceed Mataatua and drops when you sell.</div></div>
+        <button type="button" class="btn sm" onclick="addLabelled('m')">Add</button>
+      </div></div>
   </div>
+  <div class="small muted" style="margin:-6px 0 12px">How many jars at each shed are labelled and ready to sell. <b>Add</b> tops up a total; it can't exceed that shed's stock and drops when you sell or move.</div>
+  <div class="field"><label>Original stock</label><input id="m-orig" type="number" value="${p?(+p.original_stock||0):0}"/><div class="small muted" style="margin-top:5px">Starting quantity (reference). Leave 0 on a new batch to use the current total.</div></div>
   <div class="row2">
     <div class="field"><label>Reorder point</label><input id="m-min" type="number" value="${p?productThreshold(state.products.filter(x=>x.product_name===p.product_name)):0}"/><div class="small muted" style="margin-top:5px">Set once per product — applies to every batch of this name. Alerts when the combined total falls to or below it. 0 = no alert.</div></div>
     <div class="field"><label>MGO</label><input id="m-mgo" list="mgoOptions" value="${f('mgo')}" placeholder="optional"/>
@@ -4542,14 +4556,14 @@ function openProduct(id){
   </div>`);  boxInit();
 }
 /* Top up the Labelled field by an amount, clamped to the Mataatua qty. */
-function addLabelled(){
-  const add=+$("#m-lab-add").value||0;
+function addLabelled(which){
+  const w=which==="w", addEl=$(w?"#m-labw-add":"#m-lab-add"), labEl=$(w?"#m-labw":"#m-lab");
+  const add=+addEl.value||0;
   if(add<=0){toast("Enter an amount to add.");return;}
-  const mata=+$("#m-m").value||0, cur=+$("#m-lab").value||0;
-  const next=Math.max(0,Math.min(cur+add,mata));
-  $("#m-lab").value=next;
-  $("#m-lab-add").value="";
-  if(cur+add>mata) toast(`Capped at Mataatua (${mata.toLocaleString()}).`);
+  const stock=+$(w?"#m-w":"#m-m").value||0, cur=+labEl.value||0;
+  labEl.value=Math.max(0,Math.min(cur+add,stock));
+  addEl.value="";
+  if(cur+add>stock) toast(`Capped at ${w?"Waitawa":"Mataatua"} (${stock.toLocaleString()}).`);
 }
 /* History rows, Xero SKU mappings and kit items find a product by its NAME text. When a product is renamed,
    work out which of them still carry the old name so they can follow it.
@@ -4604,6 +4618,7 @@ async function saveProduct(id){
     date:$("#m-date").value.trim(),
     waitawa:+$("#m-w").value||0, mataatua:+$("#m-m").value||0,
     labelled:Math.max(0,Math.min(+$("#m-lab").value||0, +$("#m-m").value||0)),
+    labelled_waitawa:Math.max(0,Math.min(+$("#m-labw").value||0, +$("#m-w").value||0)),
     min_stock_alert:+$("#m-min").value||0, mgo:$("#m-mgo").value.trim(),
     blend:$("#m-blend").value.trim(),
     comments:$("#m-comments").value.trim(),
@@ -4740,11 +4755,9 @@ async function commitTxn(id,type){
   if(type==="IN")delta=q; else if(type==="OUT")delta=-q; else delta=q-cur;
   if(cur+delta<0){toast(`That would take ${loc} below zero (only ${cur.toLocaleString()} there) — not saved.`);return;}
   p[key]=cur+delta;
-  // Labelled is a subset of Mataatua: selling from Mataatua consumes labelled jars first; keep labelled ≤ Mataatua.
-  if(key==="mataatua"){
-    if(type==="OUT") p.labelled=Math.max(0,(+p.labelled||0)-q);
-    p.labelled=Math.max(0,Math.min(+p.labelled||0, +p.mataatua||0));
-  }
+  // Labelled jars are a subset of each shed's stock: selling uses labelled jars first; keep each ≤ its shed.
+  if(type==="OUT") p[LAB_KEY[key]]=Math.max(0,labAt(p,key)-q);
+  clampLabels(p);
   const tx={id:uid("t"),sku:p.sku,product_name:p.product_name,batch:p.batch||"",added:nowISO(),transaction_type:type,
     entered_quantity:entered,quantity:delta,location:loc,team_member:curUser.username,comments:joinNote($("#m-note").value.trim(),boxNote("m-qty"))};
   state.transactions.unshift(tx);
@@ -4754,37 +4767,54 @@ async function commitTxn(id,type){
   closeModal(); render(); toast(type+" recorded."+jarNote);
 }
 
-/* ---------- LABEL jars (mark Mataatua stock as labelled) ---------- */
+/* ---------- LABEL jars (mark stock at either shed as labelled) ---------- */
 function openLabelJars(id){
   const p=state.products.find(x=>x.id===id); if(!p)return;
-  const mata=+p.mataatua||0, lab=+p.labelled||0, unlab=Math.max(0,mata-lab);
+  const info=k=>{ const st=Math.max(0,+p[k]||0), lab=labAt(p,k); return `${(+p[k]||0).toLocaleString()} · ${lab.toLocaleString()} labelled`; };
   modal(`<h3 class="disp">Label jars</h3><p class="desc">${esc(p.product_name)} · ${esc(p.batch||'no batch')}</p>
-  <div class="preview">At Mataatua: <b>${mata.toLocaleString()}</b> · already labelled <b>${lab.toLocaleString()}</b> · <b>${unlab.toLocaleString()}</b> plain to label</div>
-  <div class="field"><label>Jars to mark labelled</label><input id="lab-qty" type="number" min="0" max="${unlab}" placeholder="0" oninput="labPreview('${id}')"/></div>
+  <div class="field"><label>Shed</label>
+    <div class="seg" id="lab-locseg">
+      <button data-v="waitawa" onclick="labPickLoc(this,'${id}')">Waitawa (${info("waitawa")})</button>
+      <button data-v="mataatua" onclick="labPickLoc(this,'${id}')">Mataatua (${info("mataatua")})</button>
+    </div>
+  </div>
+  <p class="pick-hint" id="lab-hint">Pick the shed where the jars were labelled.</p>
+  <div class="rest-of-form" id="lab-rest">
+  <div class="field"><label>Jars to mark labelled</label><input id="lab-qty" type="number" min="0" placeholder="0" oninput="labPreview('${id}')"/></div>
   <div class="preview" id="lab-prev">Enter a quantity.</div>
   <div class="field"><label>Note / comment</label><input id="lab-note" placeholder="optional"/></div>
+  </div>
   <div class="modal-acts"><button class="btn" onclick="closeModal()">Cancel</button>
-  <button class="btn pri" onclick="commitLabel('${id}')">Mark labelled</button></div>`);
+  <button class="btn pri rest-of-form" id="lab-save" onclick="commitLabel('${id}')">Mark labelled</button></div>`);
+  modal._labLoc=null;
+}
+function labPickLoc(b,id){
+  b.parentElement.querySelectorAll("button").forEach(x=>x.classList.remove("on")); b.classList.add("on");
+  modal._labLoc=b.dataset.v;
+  $("#lab-rest").classList.add("shown"); $("#lab-save").classList.add("shown"); $("#lab-hint").style.display="none";
+  labPreview(id);
 }
 function labPreview(id){
-  const p=state.products.find(x=>x.id===id);const mata=+p.mataatua||0,lab=+p.labelled||0,unlab=Math.max(0,mata-lab);
-  const q=+$("#lab-qty").value||0;const res=Math.min(lab+q,mata);
-  const warn=q>unlab?` <b style="color:var(--warn)">— only ${unlab.toLocaleString()} plain jars available</b>`:'';
-  $("#lab-prev").innerHTML=`Labelled: <b>${lab.toLocaleString()}</b> → <b>${res.toLocaleString()}</b> of ${mata.toLocaleString()}${warn}`;
+  const p=state.products.find(x=>x.id===id); const k=modal._labLoc; if(!k) return;
+  const st=Math.max(0,+p[k]||0), lab=labAt(p,k), unlab=Math.max(0,st-lab);
+  const q=+$("#lab-qty").value||0; const res=Math.min(lab+q,st);
+  const warn=q>unlab?` <b style="color:var(--warn)">— only ${unlab.toLocaleString()} plain jars there</b>`:'';
+  $("#lab-prev").innerHTML=`${k==="waitawa"?"Waitawa":"Mataatua"} labelled: <b>${lab.toLocaleString()}</b> → <b>${res.toLocaleString()}</b> of ${st.toLocaleString()}${warn}`;
 }
 async function commitLabel(id){
-  const p=state.products.find(x=>x.id===id);
+  const p=state.products.find(x=>x.id===id); const k=modal._labLoc;
+  if(!k){toast("Pick a shed first.");return;}
   await refreshProductStock(id);
-  const mata=+p.mataatua||0,lab=+p.labelled||0,unlab=Math.max(0,mata-lab);
+  const st=Math.max(0,+p[k]||0), lab=labAt(p,k), unlab=Math.max(0,st-lab), shed=k==="waitawa"?"Waitawa":"Mataatua";
   let q=+$("#lab-qty").value||0;
   if(q<=0){toast("Enter how many jars to label.");return;}
-  if(q>unlab){ if(!confirm(`Only ${unlab} plain jars at Mataatua. Label ${unlab}?`))return; q=unlab; }
-  p.labelled=Math.min(lab+q,mata);
+  if(q>unlab){ if(!unlab){toast(`No plain jars at ${shed} to label.`);return;} if(!confirm(`Only ${unlab} plain jars at ${shed}. Label ${unlab}?`))return; q=unlab; }
+  p[LAB_KEY[k]]=Math.min(lab+q,st);
   const tx={id:uid("t"),sku:p.sku,product_name:p.product_name,batch:p.batch||"",added:nowISO(),transaction_type:"LABEL",
-    entered_quantity:q,quantity:0,location:"Mataatua",team_member:curUser.username,comments:$("#lab-note").value.trim()};
+    entered_quantity:q,quantity:0,location:shed,team_member:curUser.username,comments:$("#lab-note").value.trim()};
   state.transactions.unshift(tx);
   await persistProduct(p); await persistTxns([tx]);
-  closeModal(); render(); toast(`Labelled ${q}.`);
+  closeModal(); render(); toast(`Labelled ${q} at ${shed}.`);
 }
 function openMove(id){
   const p=state.products.find(x=>x.id===id);
@@ -4831,9 +4861,11 @@ async function commitMove(id){
   if(q<=0){toast("Enter a quantity.");return;}
   const fk=from==="Waitawa"?"waitawa":"mataatua",tk=to==="Waitawa"?"waitawa":"mataatua";
   if((+p[fk]||0)-q<0){toast(`Only ${(+p[fk]||0).toLocaleString()} at ${from} — can't move ${q.toLocaleString()}. Not saved.`);return;}
+  // labelled jars move first and stay labelled at the other shed
+  const movedLab=Math.min(labAt(p,fk), q);
   p[fk]=(+p[fk]||0)-q; p[tk]=(+p[tk]||0)+q;
-  // moving jars OUT of Mataatua may remove some labelled ones; keep labelled ≤ Mataatua (new arrivals are unlabelled)
-  p.labelled=Math.max(0,Math.min(+p.labelled||0, +p.mataatua||0));
+  p[LAB_KEY[fk]]=labAt(p,fk)-movedLab; p[LAB_KEY[tk]]=labAt(p,tk)+movedLab;
+  clampLabels(p);
   const t=nowISO(),note=joinNote($("#mv-note").value.trim(),boxNote("mv-qty"));
   const out={id:uid("t"),sku:p.sku,product_name:p.product_name,batch:p.batch||"",added:t,transaction_type:"MOVE OUT",entered_quantity:q,quantity:-q,location:from,team_member:curUser.username,comments:note};
   const inn={id:uid("t"),sku:p.sku,product_name:p.product_name,batch:p.batch||"",added:t,transaction_type:"MOVE IN",entered_quantity:q,quantity:q,location:to,team_member:curUser.username,comments:note};
@@ -4859,9 +4891,9 @@ function exportXlsx(){
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(g),"Stock (grouped)");
   }
   if(layout==="batches"||layout==="both"){
-    const b=[["Product","Batch","Date","Jar size","Blend","Waitawa","Mataatua","Total","Labelled","Original Stock","Min alert","MGO","Comments"]];
+    const b=[["Product","Batch","Date","Jar size","Blend","Waitawa","Mataatua","Total","Labelled Waitawa","Labelled","Original Stock","Min alert","MGO","Comments"]];
     prods.slice().sort((x,y)=>x.product_name.localeCompare(y.product_name)||String(x.batch).localeCompare(String(y.batch)))
-      .forEach(p=>b.push([p.product_name,p.batch,p.date||"",p.jar_size,p.blend,+p.waitawa||0,+p.mataatua||0,total(p),+p.labelled||0,+p.original_stock||0,+p.min_stock_alert||0,p.mgo,p.comments]));
+      .forEach(p=>b.push([p.product_name,p.batch,p.date||"",p.jar_size,p.blend,+p.waitawa||0,+p.mataatua||0,total(p),+p.labelled_waitawa||0,+p.labelled||0,+p.original_stock||0,+p.min_stock_alert||0,p.mgo,p.comments]));
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(b),"Stock (batches)");
   }
   const t=[["When","Product","Batch","Type","Entered","Quantity","Location","Team member","Note"]];
@@ -4877,14 +4909,14 @@ function exportXlsx(){
 /* ---------- excel import ---------- */
 function downloadTemplate(blank){
   if(typeof XLSX==="undefined"){ensureXlsx().then(ok=>{ if(ok) downloadTemplate(blank); });return;}
-  const head=["Product name","Batch","Date","Jar size","Waitawa","Mataatua","Labelled","Original Stock","Reorder point","MGO","Blend","Comments"];
+  const head=["Product name","Batch","Date","Jar size","Waitawa","Mataatua","Labelled Waitawa","Labelled","Original Stock","Reorder point","MGO","Blend","Comments"];
   const rows=[head];
   state.products.slice()
     .sort((a,b)=>a.product_name.localeCompare(b.product_name)||String(a.batch||"").localeCompare(String(b.batch||"")))
     .forEach(p=>rows.push([p.product_name,p.batch||"",p.date||"",p.jar_size||"",
-      blank?0:(+p.waitawa||0), blank?0:(+p.mataatua||0), blank?0:(+p.labelled||0), blank?0:(+p.original_stock||0),
+      blank?0:(+p.waitawa||0), blank?0:(+p.mataatua||0), blank?0:(+p.labelled_waitawa||0), blank?0:(+p.labelled||0), blank?0:(+p.original_stock||0),
       +p.min_stock_alert||0,p.mgo||"",p.blend||"",p.comments||""]));
-  if(rows.length===1) rows.push(["Manuka 500g","BB2601M","","500g",0,0,0,0,50,"100+","Softset",""]);
+  if(rows.length===1) rows.push(["Manuka 500g","BB2601M","","500g",0,0,0,0,0,50,"100+","Softset",""]);
   const wb=XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),"Stock");
   const d=new Date().toISOString().slice(0,10);
@@ -4918,7 +4950,7 @@ function parseImport(buf, fname){
     mgo:idx("mgo"), comments:idx("comments","comment","notes","note"), blend:idx("blend"),
     woo:idx("wooid","woocommerceproductid","woocommerceid","woo"), woovar:idx("variationid","woovariationid"),
     orig:idx("originalstock","origstock","original"), date:idx("date","packed","packeddate","bestbefore","bbdate"),
-    labelled:idx("labelled","labeled","labelledjars")
+    labelled:idx("labelled","labeled","labelledjars","labelledmataatua","labelledatmataatua"), labw:idx("labelledwaitawa","labelledatwaitawa","labeledwaitawa")
   };
   if(c.name<0){toast("No \u201cProduct name\u201d column found in that file.");return;}
   const num=v=>{const n=parseFloat(String(v).replace(/[^0-9.\-]/g,""));return isNaN(n)?0:n;};
@@ -4938,7 +4970,7 @@ function parseImport(buf, fname){
   };
   const stockOnly=c.waitawa<0&&c.mataatua<0&&c.stock>=0;
   const present={
-    waitawa:c.waitawa>=0||stockOnly, mataatua:c.mataatua>=0, min:c.min>=0, original_stock:c.orig>=0, date:c.date>=0, labelled:c.labelled>=0,
+    waitawa:c.waitawa>=0||stockOnly, mataatua:c.mataatua>=0, min:c.min>=0, original_stock:c.orig>=0, date:c.date>=0, labelled:c.labelled>=0, labelled_waitawa:c.labw>=0,
     sku:c.sku>=0, batch:c.batch>=0, jar_size:c.jar>=0, mgo:c.mgo>=0,
     blend:c.blend>=0, comments:c.comments>=0, woo_id:c.woo>=0, woo_variation_id:c.woovar>=0
   };
@@ -4952,7 +4984,7 @@ function parseImport(buf, fname){
       product_name:name, sku:get(r,c.sku), batch:get(r,c.batch), jar_size:get(r,c.jar),
       date:c.date>=0?fmtDateCell(r[c.date]):"",
       waitawa:w, mataatua:m, min_stock_alert:c.min>=0?num(r[c.min]):0,
-      original_stock:c.orig>=0?num(r[c.orig]):0, labelled:c.labelled>=0?num(r[c.labelled]):0,
+      original_stock:c.orig>=0?num(r[c.orig]):0, labelled:c.labelled>=0?num(r[c.labelled]):0, labelled_waitawa:c.labw>=0?num(r[c.labw]):0,
       mgo:get(r,c.mgo), blend:get(r,c.blend), comments:get(r,c.comments),
       woo_id:get(r,c.woo), woo_variation_id:get(r,c.woovar)
     });
@@ -5068,7 +5100,7 @@ async function applyImport(replace){
   if(replace){
     const old=[...state.products]; state.products=[];
     for(const o of old){ await removeProduct(o.id); }
-    for(const r of rows){ const rec={id:uid("p"),sku:r.sku||uid("sku"),original_stock:r.waitawa+r.mataatua,...r}; state.products.push(rec); await persistProduct(rec); added++; }
+    for(const r of rows){ const rec={id:uid("p"),sku:r.sku||uid("sku"),original_stock:r.waitawa+r.mataatua,...r}; clampLabels(rec); state.products.push(rec); await persistProduct(rec); added++; }
   } else {
     const STRINGS=["sku","batch","jar_size","mgo","blend","comments","woo_id","woo_variation_id","date"];
     for(const r of rows){
@@ -5079,11 +5111,13 @@ async function applyImport(replace){
         if(present.min) ex.min_stock_alert=r.min_stock_alert;
         if(present.original_stock) ex.original_stock=r.original_stock;
         if(present.labelled) ex.labelled=r.labelled;
+        if(present.labelled_waitawa) ex.labelled_waitawa=r.labelled_waitawa;
+        clampLabels(ex);
         for(const k of STRINGS){ if(present[k]&&r[k]!=="") ex[k]=r[k]; }
         if(!ex.sku)ex.sku=uid("sku");
         await persistProduct(ex); updated++;
       } else {
-        const rec={id:uid("p"),sku:r.sku||uid("sku"),original_stock:r.waitawa+r.mataatua,...r};
+        const rec={id:uid("p"),sku:r.sku||uid("sku"),original_stock:r.waitawa+r.mataatua,...r}; clampLabels(rec);
         state.products.push(rec); await persistProduct(rec); added++;
       }
     }
@@ -5125,14 +5159,14 @@ function labelIdsVisible(){
 function dataCheckIssues(){
   const ps=state.products||[];
   const neg=ps.filter(p=>(+p.waitawa||0)<0||(+p.mataatua||0)<0);
-  const lab=ps.filter(p=>(+p.labelled||0)>Math.max(0,+p.mataatua||0));   // a negative Mataatua with 0 labelled is listed under "below zero" only
+  const lab=ps.filter(p=>(+p.labelled||0)>Math.max(0,+p.mataatua||0) || (+p.labelled_waitawa||0)>Math.max(0,+p.waitawa||0));   // a negative Mataatua with 0 labelled is listed under "below zero" only
   const byKey={};
   ps.forEach(p=>{ const k=[p.product_name,p.batch,p.jar_size,p.blend,p.mgo].map(x=>String(x||"").trim()).join("|"); (byKey[k]=byKey[k]||[]).push(p); });
   const dup=Object.values(byKey).filter(a=>a.length>1).flat();
   const size=ps.filter(p=>{ const j=String(p.jar_size||""); return !/^\d+(\.\d+)?(g|kg)\b/.test(j) || normSize(j)!==j; });   // blank, or not in standard form ("250g glass" is allowed)
   return [
     {key:"neg",title:"Stock below zero",help:"Waitawa or Mataatua is negative — usually a sale or move recorded before stock was entered.",list:neg},
-    {key:"lab",title:"Labelled more than Mataatua",help:"Labelled jars can't be more than the jars at Mataatua.",list:lab},
+    {key:"lab",title:"Labelled more than stock",help:"Labelled jars at a shed can't be more than the jars at that shed.",list:lab},
     {key:"dup",title:"Duplicate batches",help:"Same name, batch, size, blend and MGO. Delete one, or change its batch if they really differ.",list:dup},
     {key:"size",title:"Jar size written differently",help:"Sizes should look like 250g or 3kg (extra words like \"250g glass\" are fine). Others won't match empty-jar deduction or the boxes helper.",list:size}
   ];
@@ -5144,7 +5178,7 @@ function renderDataCheck(){
   host.innerHTML=checks.map(c=>`<div class="dc-sec">
     <div class="dc-head"><span>${esc(c.title)}</span><span class="dc-n${c.list.length?' bad':''}">${c.list.length}</span></div>
     ${c.list.length?`<div class="small muted" style="margin:2px 0 4px">${esc(c.help)}</div>`+c.list.map(p=>`<div class="dc-row"><div><b>${esc(p.product_name)}</b> · ${esc(p.batch||'no batch')}${p.jar_size?' · '+esc(p.jar_size):''}${p.blend?' · '+esc(p.blend):''}${p.mgo?' · MGO '+esc(p.mgo):''}
-      <div class="muted">Waitawa ${(+p.waitawa||0).toLocaleString()} · Mataatua ${(+p.mataatua||0).toLocaleString()} · Labelled ${(+p.labelled||0).toLocaleString()}</div></div>
+      <div class="muted">Waitawa ${(+p.waitawa||0).toLocaleString()} · Mataatua ${(+p.mataatua||0).toLocaleString()} · Labelled ${(+p.labelled_waitawa||0).toLocaleString()} / ${(+p.labelled||0).toLocaleString()}</div></div>
       <button class="btn sm" onclick="openProduct('${p.id}')">Open</button></div>`).join(""):''}
   </div>`).join("");
 }

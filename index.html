@@ -2839,7 +2839,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.9", APP_DATE = "2026-12-21";
+const APP_VERSION = "v1.10", APP_DATE = "2026-12-21";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -2991,7 +2991,7 @@ async function forceSync(){
 }
 async function persistProduct(p){ if(mode==="cloud") await cloudWrite({kind:"upsert",table:"products",payload:p}); else saveLocal(); }
 /* Save ONLY the named columns of a product. Used for edits that aren't meant to change stock
-   (reorder points, blend/MGO/date, Woo ids) so a stale copy of the stock numbers can never be written back. */
+   (reorder points, blend/MGO/date) so a stale copy of the stock numbers can never be written back. */
 async function persistProductFields(p,fields){
   const payload={}; fields.forEach(f=>{ payload[f]=p[f]; });
   if(mode==="cloud") await cloudWrite({kind:"update",table:"products",id:p.id,payload}); else saveLocal();
@@ -4354,7 +4354,7 @@ async function saveBatchAdd(){
   if(!rows.length){toast("Add at least one product with a name.");return;}
   let added=0, updated=0, jarNotes=[];
   for(const line of rows){
-    // inherit reorder point + Woo mapping from an existing product of the same name+blend+MGO
+    // inherit reorder point from an existing product of the same name+blend+MGO
     const src=state.products.find(p=>p.product_name===line.name&&(p.blend||"")===blend&&(p.mgo||"")===mgo);
     // merge if the exact product+batch+size already exists, else create
     const existing=state.products.find(p=>p.product_name===line.name&&(p.batch||"")===batch&&(p.jar_size||"")===line.size&&(p.blend||"")===blend&&(p.mgo||"")===mgo);
@@ -4363,7 +4363,7 @@ async function saveBatchAdd(){
       const rec={id:uid("p"),sku:uid("sku"),product_name:line.name,batch,date,blend,mgo,jar_size:line.size,
         waitawa:key==="waitawa"?line.units:0, mataatua:key==="mataatua"?line.units:0, labelled:0,
         original_stock:line.units, min_stock_alert:src?(+src.min_stock_alert||0):0,
-        woo_id:src?src.woo_id||"":"", woo_variation_id:src?src.woo_variation_id||"":"", comments:""};
+        comments:""};
       state.products.push(rec); await persistProduct(rec); added++;
     }
     if(line.units>0){ const jt=await deductJars(line.size,line.units,{product_name:line.name,batch}); if(jt) jarNotes.push(`${line.units} ${jt.name}`); }
@@ -4407,11 +4407,6 @@ function openProduct(id){
   <div class="field"><label>Blend</label><input id="m-blend" list="blendOptions" value="${f('blend')}" placeholder="Pick or type a blend"/>
     <datalist id="blendOptions">${[...new Set(state.products.map(x=>x.blend).filter(Boolean))].sort().map(b=>`<option value="${esc(b)}">`).join("")}</datalist></div>
   <div class="field"><label>Comments</label><textarea id="m-comments" placeholder="Notes for the team…">${f('comments')}</textarea></div>
-  <div class="row2">
-    <div class="field"><label>WooCommerce product ID</label><input id="m-woo" value="${f('woo_id')}" placeholder="e.g. 1293"/></div>
-    <div class="field"><label>Variation ID <span class="muted" style="text-transform:none;font-weight:400">(only if variable)</span></label><input id="m-woovar" value="${f('woo_variation_id')}" placeholder="optional"/></div>
-  </div>
-  <div class="small muted" style="margin:-6px 0 12px">Links this product to your website. When the site sells this item, stock comes off Mataatua automatically. Set once per product. Leave blank if it isn't sold online; fill Variation ID only if the size is a variation of one product.</div>
   <div class="modal-acts">
     ${p?`<button class="btn danger" onclick="deleteProduct('${p.id}')">Delete</button>`:''}
     <button class="btn" onclick="closeModal()">Cancel</button>
@@ -4483,7 +4478,6 @@ async function saveProduct(id){
     labelled:Math.max(0,Math.min(+$("#m-lab").value||0, +$("#m-m").value||0)),
     min_stock_alert:+$("#m-min").value||0, mgo:$("#m-mgo").value.trim(),
     blend:$("#m-blend").value.trim(),
-    woo_id:$("#m-woo").value.trim(), woo_variation_id:$("#m-woovar").value.trim(),
     comments:$("#m-comments").value.trim(),
     original_stock:+$("#m-orig").value||0
   };
@@ -4492,14 +4486,13 @@ async function saveProduct(id){
   else{ if(!data.original_stock)data.original_stock=data.waitawa+data.mataatua; rec={id:uid("p"),sku:uid("sku"),...data};state.products.push(rec);}
   await persistProduct(rec);
   if(id&&oldName&&oldName!==rec.product_name) await propagateRename(rec,oldName,oldBatch);
-  // Product-level fields: apply the same reorder point and WooCommerce mapping to every batch of this product (name + blend + MGO).
+  // Product-level field: apply the same reorder point to every batch of this product (name + blend + MGO).
+  // (WooCommerce ids are no longer edited here — the columns are left as they are.)
   const siblings=state.products.filter(x=>x.product_name===rec.product_name && (x.blend||"")===(rec.blend||"") && (x.mgo||"")===(rec.mgo||"") && x.id!==rec.id);
   for(const s of siblings){
     let changed=false;
     if((+s.min_stock_alert||0)!==(+rec.min_stock_alert||0)){s.min_stock_alert=rec.min_stock_alert;changed=true;}
-    if((s.woo_id||"")!==(rec.woo_id||"")){s.woo_id=rec.woo_id;changed=true;}
-    if((s.woo_variation_id||"")!==(rec.woo_variation_id||"")){s.woo_variation_id=rec.woo_variation_id;changed=true;}
-    if(changed) await persistProductFields(s,["min_stock_alert","woo_id","woo_variation_id"]);
+    if(changed) await persistProductFields(s,["min_stock_alert"]);
   }
   let jarNote="";
   if(!id){ const initial=(+data.waitawa||0)+(+data.mataatua||0); if(initial>0){ const jt=await deductJars(data.jar_size,initial,rec); if(jt) jarNote=` · ${initial.toLocaleString()} ${jt.name} used`; } }
@@ -4518,9 +4511,6 @@ function onProductNameChange(){
   const matches=state.products.filter(x=>x.product_name===name);
   if(matches.length){
     $("#m-min").value=productThreshold(matches);
-    const woo=matches.find(x=>x.woo_id)||matches[0];
-    if($("#m-woo")) $("#m-woo").value=woo.woo_id||"";
-    if($("#m-woovar")) $("#m-woovar").value=woo.woo_variation_id||"";
   }
 }
 async function deleteProduct(id){
@@ -4740,9 +4730,9 @@ function exportXlsx(){
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(g),"Stock (grouped)");
   }
   if(layout==="batches"||layout==="both"){
-    const b=[["Product","Batch","Date","Jar size","Blend","Waitawa","Mataatua","Total","Labelled","Original Stock","Min alert","MGO","Woo ID","Comments"]];
+    const b=[["Product","Batch","Date","Jar size","Blend","Waitawa","Mataatua","Total","Labelled","Original Stock","Min alert","MGO","Comments"]];
     prods.slice().sort((x,y)=>x.product_name.localeCompare(y.product_name)||String(x.batch).localeCompare(String(y.batch)))
-      .forEach(p=>b.push([p.product_name,p.batch,p.date||"",p.jar_size,p.blend,+p.waitawa||0,+p.mataatua||0,total(p),+p.labelled||0,+p.original_stock||0,+p.min_stock_alert||0,p.mgo,p.woo_id||"",p.comments]));
+      .forEach(p=>b.push([p.product_name,p.batch,p.date||"",p.jar_size,p.blend,+p.waitawa||0,+p.mataatua||0,total(p),+p.labelled||0,+p.original_stock||0,+p.min_stock_alert||0,p.mgo,p.comments]));
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(b),"Stock (batches)");
   }
   const t=[["When","Product","Batch","Type","Entered","Quantity","Location","Team member","Note"]];
@@ -4758,14 +4748,14 @@ function exportXlsx(){
 /* ---------- excel import ---------- */
 function downloadTemplate(blank){
   if(typeof XLSX==="undefined"){ensureXlsx().then(ok=>{ if(ok) downloadTemplate(blank); });return;}
-  const head=["Product name","Batch","Date","Jar size","Waitawa","Mataatua","Labelled","Original Stock","Reorder point","MGO","Blend","Comments","Woo ID"];
+  const head=["Product name","Batch","Date","Jar size","Waitawa","Mataatua","Labelled","Original Stock","Reorder point","MGO","Blend","Comments"];
   const rows=[head];
   state.products.slice()
     .sort((a,b)=>a.product_name.localeCompare(b.product_name)||String(a.batch||"").localeCompare(String(b.batch||"")))
     .forEach(p=>rows.push([p.product_name,p.batch||"",p.date||"",p.jar_size||"",
       blank?0:(+p.waitawa||0), blank?0:(+p.mataatua||0), blank?0:(+p.labelled||0), blank?0:(+p.original_stock||0),
-      +p.min_stock_alert||0,p.mgo||"",p.blend||"",p.comments||"",p.woo_id||""]));
-  if(rows.length===1) rows.push(["Manuka 500g","BB2601M","","500g",0,0,0,0,50,"100+","Softset","",""]);
+      +p.min_stock_alert||0,p.mgo||"",p.blend||"",p.comments||""]));
+  if(rows.length===1) rows.push(["Manuka 500g","BB2601M","","500g",0,0,0,0,50,"100+","Softset",""]);
   const wb=XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),"Stock");
   const d=new Date().toISOString().slice(0,10);
@@ -5126,7 +5116,7 @@ function openScanUnknown(text){
   modal(`<h3 class="disp">No match</h3>
   <p class="desc">That code doesn't match a product in the app yet.</p>
   <div class="preview">Scanned:<br><b>${esc((text||"").slice(0,120))}</b></div>
-  <p class="small muted" style="margin-bottom:14px">If this is a retail barcode, add it to the product's WooCommerce ID, or set a batch that matches, then it'll be recognised.</p>
+  <p class="small muted" style="margin-bottom:14px">If this is a printed batch code, set the product's batch to match it (in Edit) and it'll be recognised next time.</p>
   <div class="modal-acts"><button class="btn" onclick="closeModal()">Close</button>
   <button class="btn pri" onclick="closeModal();openScanner()">Scan again</button></div>`);
 }

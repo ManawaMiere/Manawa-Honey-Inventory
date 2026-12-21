@@ -2458,11 +2458,15 @@ nav.tabs button.on{background:var(--ink);color:#fff}
 .b-acts{display:flex;gap:5px;justify-content:flex-end;flex-wrap:wrap}
 @media(max-width:680px){.batch{grid-template-columns:1fr 1fr;grid-auto-rows:auto}.b-acts{grid-column:1/-1;justify-content:flex-start}}
 @media(max-width:680px){
-  .b-acts{display:grid;grid-template-columns:repeat(12,1fr);gap:8px}
-  .b-acts .btn{grid-column:span 3;justify-content:center;padding-left:4px;padding-right:4px}
-  .b-acts .btn:nth-child(-n+3){grid-column:span 4}
-  .b-acts .btn:nth-child(n+4){font-weight:500;color:var(--ink)}
+  /* phones: Move · Receive · Adjust · More on one row; the rest are in the More menu */
+  .b-acts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  .b-acts .btn{justify-content:center;padding-left:4px;padding-right:4px}
+  .b-acts .b-sec{display:none}
+  .b-acts .b-more{display:inline-flex;font-weight:500;color:var(--ink)}
 }
+.b-more{display:none}
+.more-acts{display:grid;gap:10px;margin:6px 0 4px}
+.more-acts .btn{justify-content:center;min-height:48px;font-size:15px}
 
 /* table (transactions) */
 .tablewrap{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--sh);overflow:auto}
@@ -2849,7 +2853,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.11", APP_DATE = "2026-12-21";
+const APP_VERSION = "v1.12", APP_DATE = "2026-12-21";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -3693,11 +3697,12 @@ function render(){
         <div class="b-acts">
           <button class="btn sm pri" onclick="openMove('${p.id}')">Move</button>
           <button class="btn sm" onclick="openTxn('${p.id}','IN')">Receive</button>
-          <button class="btn sm" onclick="openTxn('${p.id}','OUT')">Dispatch</button>
-          <button class="btn sm" onclick="openLabelJars('${p.id}')">Label</button>
+          <button class="btn sm b-sec" onclick="openTxn('${p.id}','OUT')">Dispatch</button>
+          <button class="btn sm b-sec" onclick="openLabelJars('${p.id}')">Label</button>
           <button class="btn sm" onclick="openTxn('${p.id}','ADJUSTMENT')">Adjust</button>
-          <button class="btn sm ghost" onclick="openLabel('${p.id}')">QR</button>
-          <button class="btn sm ghost" onclick="openProduct('${p.id}')">Edit</button>
+          <button class="btn sm ghost b-sec" onclick="openLabel('${p.id}')">QR</button>
+          <button class="btn sm ghost b-sec" onclick="openProduct('${p.id}')">Edit</button>
+          <button class="btn sm b-more" onclick="openBatchMore('${p.id}')" aria-label="More actions for ${esc(p.batch||'this batch')}">More ⋯</button>
         </div>
       </div>`;
     }).join("");
@@ -3714,6 +3719,18 @@ function render(){
       ${open?`<div class="batches">${batches}</div>`:""}
     </div>`;
   }).join("");
+}
+/* Phones: the less-used batch actions, in a small menu */
+function openBatchMore(id){
+  const p=state.products.find(x=>x.id===id); if(!p) return;
+  modal(`<h3 class="disp">${esc(p.product_name)}</h3><p class="desc">${esc(p.batch||'no batch')}${p.jar_size?' · '+esc(p.jar_size):''}</p>
+  <div class="more-acts">
+    <button class="btn" onclick="openTxn('${id}','OUT')">Dispatch</button>
+    <button class="btn" onclick="openLabelJars('${id}')">Label jars</button>
+    <button class="btn" onclick="openLabel('${id}')">QR label</button>
+    <button class="btn" onclick="openProduct('${id}')">Edit batch</button>
+  </div>
+  <div class="modal-acts"><button class="btn" onclick="closeModal()">Cancel</button></div>`);
 }
 function toggleGroup(n){openGroups[n]=!openGroups[n];render();}
 function onHideEmpty(){localStorage.setItem("manawa_hideempty",$("#hideEmpty").checked?"1":"0");render();}

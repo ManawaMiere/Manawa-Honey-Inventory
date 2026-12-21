@@ -2572,6 +2572,10 @@ tr:last-child td{border-bottom:0}
 
 /* toast */
 .appver{color:var(--muted);font-size:12px}
+#stuckBanner .alert{border-color:var(--warn);align-items:center;flex-wrap:wrap}
+#stuckBanner .stuck-acts{display:flex;gap:8px;margin-left:auto}
+.sk-row{border-top:1px solid var(--line);padding:8px 0;font-size:13.5px}
+.sk-row:first-child{border-top:0}
 .dc-sec{border-top:1px solid var(--line);padding:10px 0}
 .dc-sec:first-child{border-top:0}
 .dc-head{display:flex;justify-content:space-between;align-items:center;font-weight:600;gap:8px}
@@ -2616,6 +2620,7 @@ footer.appver{text-align:center;padding:18px 16px 28px}
     <button class="btn sm ghost" onclick="logout()">Sign out</button>
   </header>
 
+  <div id="stuckBanner"></div>
   <nav class="tabs">
     <button data-tab="dashboard" class="on" onclick="setTab('dashboard')">Stock</button>
     <button data-tab="pending" onclick="setTab('pending')">Pending<span id="pendingNavBadge"></span></button>
@@ -2775,6 +2780,11 @@ footer.appver{text-align:center;padding:18px 16px 28px}
       <p class="sub">Set a product's reorder point (low-stock alert) across all of its batches in one go.</p>
       <button class="btn pri" onclick="openProductReorder()">Change reorder point</button>
     </div>
+    <div class="panel hidden" id="skippedPanel">
+      <h3 class="disp">Skipped saves</h3>
+      <p class="sub">Changes on this device that were skipped because the database refused them. They were <b>not</b> saved. Copy the details to check or re-enter them, then Remove.</p>
+      <div id="skippedList"></div>
+    </div>
     <div class="panel" id="dataCheckPanel">
       <h3 class="disp">Data check</h3>
       <p class="sub">Batches that look wrong. This only lists them — tap <b>Open</b> to fix one in its Edit form.</p>
@@ -2839,7 +2849,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.10", APP_DATE = "2026-12-21";
+const APP_VERSION = "v1.11", APP_DATE = "2026-12-21";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -2962,20 +2972,84 @@ async function applyOp(op){
   if(r&&r.error) throw r.error;
 }
 /* cloud write: try now, otherwise queue. Local state already updated by caller. */
+/* Was this failure "no signal" (try again later) or "the database refused it" (will keep failing)? */
+function errMsg(e){ return (e&&(e.message||e.msg))||String(e); }
+function isNetworkError(e){
+  if(!navigator.onLine) return true;
+  return /failed to fetch|networkerror|network request failed|load failed|timed? ?out|aborted|fetch failed/i.test(errMsg(e)+" "+((e&&e.details)||""));
+}
+/* Count a refusal against the op (only real refusals, never network trouble). */
+function noteFailure(op,e){
+  if(isNetworkError(e)) return;
+  op.fails=(op.fails||0)+1; op.lastError=errMsg(e)+((e&&e.code)?` (${e.code})`:"");
+}
+const STUCK_AFTER=3;   // refusals before the stuck-save banner shows
 async function cloudWrite(op){
   saveCache();
   if(!sb){ enqueue(op); return; }
   if(queue.length){ enqueue(op); await flushQueue(); return; }   // keep order: drain backlog first
   try{ await applyOp(op); online=true; lastSyncError=""; updateSyncBadge(); }
-  catch(e){ lastSyncError=(e&&(e.message||e.msg))||String(e); online=false; enqueue(op); }
+  catch(e){ lastSyncError=errMsg(e); online=false; noteFailure(op,e); enqueue(op); }
 }
 async function flushQueue(){
   if(mode!=="cloud"||!sb||!queue.length) return;   // note: always attempt — don't gate on the online flag
   for(const op of [...queue]){
     try{ await applyOp(op); queue=queue.filter(x=>x.qid!==op.qid); saveQueue(); online=true; lastSyncError=""; }
-    catch(e){ lastSyncError=(e&&(e.message||e.msg))||String(e); online=false; break; }
+    catch(e){ lastSyncError=errMsg(e); online=false; noteFailure(op,e); saveQueue(); break; }
   }
   updateSyncBadge();
+}
+/* Plain-words description of a queued change, for the banner and the Skipped list. */
+function opLabel(op){
+  const p=op.payload||{};
+  if(op.table==="transactions"&&op.kind==="insert") return `${typeLabel(p.transaction_type)} ${(+p.entered_quantity||0).toLocaleString()} × ${p.product_name||"?"}${p.batch?" "+p.batch:""}${p.location?" ("+p.location+")":""}`;
+  if(op.table==="transactions") return `History row ${op.kind==="delete"?"delete":"edit"}${p.product_name?": "+p.product_name:""}`;
+  if(op.table==="products"&&op.kind==="delete") return `Delete batch ${(state.products.find(x=>x.id===op.id)||{}).product_name||op.id}`;
+  if(op.table==="products"){ const q=state.products.find(x=>x.id===(op.id||p.id))||p; return `Batch update: ${q.product_name||"?"}${q.batch?" "+q.batch:""}${op.kind==="update"?" ("+Object.keys(p).join(", ")+")":""}`; }
+  if(op.table==="jars") return `Empty jars: ${p.name||op.id}`;
+  if(op.table==="jar_transactions") return `Empty-jar history: ${p.jar_name||""} ${(+p.quantity||0)>0?"+":""}${(+p.quantity||0).toLocaleString()}`;
+  if(op.table==="pending_bottling_movements") return `Pending movement marked ${p.status||"updated"}`;
+  if(op.table==="app_users") return `Team member: ${p.username||op.id}`;
+  return `${op.kind} on ${op.table}`;
+}
+function renderStuckBanner(){
+  const host=$("#stuckBanner"); if(!host) return;
+  const op=queue[0];
+  if(mode!=="cloud"||!op||(op.fails||0)<STUCK_AFTER){ host.innerHTML=""; return; }
+  const behind=queue.length-1;
+  host.innerHTML=`<div class="alert"><span class="x">!</span><div style="flex:1;min-width:200px"><b>1 change can't be saved:</b> ${esc(opLabel(op))}
+    <div class="small" style="margin-top:3px">Reason: ${esc(op.lastError||"refused by the database")}${behind?` · ${behind} other change${behind===1?"":"s"} waiting behind it`:""}</div></div>
+    <div class="stuck-acts"><button class="btn sm" onclick="retryStuck()">Retry</button><button class="btn sm danger" onclick="skipStuck()">Skip</button></div></div>`;
+}
+async function retryStuck(){ await forceSync(); }
+const LS_SKIPPED="manawa_skipped_v1";
+function loadSkipped(){ try{ return JSON.parse(localStorage.getItem(LS_SKIPPED))||[]; }catch(e){ return []; } }
+function saveSkipped(a){ try{ localStorage.setItem(LS_SKIPPED,JSON.stringify(a)); }catch(e){} }
+async function skipStuck(){
+  const op=queue[0]; if(!op) return;
+  const behind=queue.length-1;
+  if(!confirm(`Skip this change? It will NOT be saved to the database:\n\n${opLabel(op)}\n\nReason: ${op.lastError||"refused"}\n\n${behind?`The ${behind} change${behind===1?"":"s"} behind it will then be saved. `:""}It is kept under Settings → Skipped saves. Check that batch afterwards (Settings → Data check).`)) return;
+  const list=loadSkipped(); list.unshift({op,label:opLabel(op),error:op.lastError||"",skippedAt:nowISO(),by:curUser?curUser.username:""}); saveSkipped(list);
+  queue=queue.filter(x=>x.qid!==op.qid); saveQueue();
+  await forceSync();   // saves the rest, then reloads from the database so the screen matches it
+  renderSkipped();
+}
+function renderSkipped(){
+  const panel=$("#skippedPanel"), host=$("#skippedList"); if(!panel||!host) return;
+  const list=loadSkipped();
+  panel.classList.toggle("hidden",!list.length);
+  host.innerHTML=list.map((s,i)=>`<div class="sk-row"><b>${esc(s.label)}</b>
+    <div class="small muted">Skipped ${fmtDate(s.skippedAt)}${s.by?" by "+esc(s.by):""} · Reason: ${esc(s.error||"refused")}</div>
+    <div style="display:flex;gap:8px;margin-top:6px"><button class="btn sm" onclick="copySkipped(${i})">Copy details</button><button class="btn sm ghost" onclick="removeSkipped(${i})">Remove</button></div></div>`).join("");
+}
+function copySkipped(i){
+  const s=loadSkipped()[i]; if(!s) return;
+  const txt=`Skipped save — ${s.label}\nWhen: ${fmtDate(s.skippedAt)}${s.by?" by "+s.by:""}\nReason: ${s.error}\nDetails: ${JSON.stringify(s.op)}`;
+  (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast("Copied."),()=>{ prompt("Copy these details:",txt); });
+}
+function removeSkipped(i){
+  if(!confirm("Remove this from the Skipped list? (It still won't be saved.)")) return;
+  const list=loadSkipped(); list.splice(i,1); saveSkipped(list); renderSkipped();
 }
 /* Manual "sync now" — ignores the stale offline flag, actually hits the network, and reports the real problem. */
 async function forceSync(){
@@ -3037,10 +3111,12 @@ setInterval(async()=>{
 }, 180000);
 
 function updateSyncBadge(){
+  renderStuckBanner();
   const el=$("#syncBadge"); if(!el) return;
   if(mode!=="cloud"){ el.innerHTML='<span class="syncpill s-local" title="Data is stored on this device">On this device</span>'; return; }
   const n=queue.length;
-  if(!online&&n) el.innerHTML=`<span class="syncpill s-wait" onclick="forceSync()" title="Tap to sync now">Offline · ${n} waiting</span>`;
+  if(n&&(queue[0].fails||0)>=STUCK_AFTER) el.innerHTML=`<span class="syncpill s-off" onclick="forceSync()" title="A change was refused — see the red banner">Can't save · ${n} waiting</span>`;
+  else if(!online&&n) el.innerHTML=`<span class="syncpill s-wait" onclick="forceSync()" title="Tap to sync now">Offline · ${n} waiting</span>`;
   else if(!online) el.innerHTML='<span class="syncpill s-off" onclick="forceSync()" title="Tap to sync now">Offline</span>';
   else if(n) el.innerHTML=`<span class="syncpill s-wait" onclick="forceSync()">Syncing ${n}…</span>`;
   else el.innerHTML='<span class="syncpill s-ok" onclick="forceSync()">Synced</span>';
@@ -4049,7 +4125,7 @@ async function delUser(id){
 
 /* ---------- settings ---------- */
 function renderSettings(){
-  renderDataCheck();
+  renderDataCheck(); renderSkipped();
   const saved=JSON.parse(localStorage.getItem(LS_CFG)||"null")||{};
   const builtinOn=!!(BUILTIN_CLOUD.url&&BUILTIN_CLOUD.key);
   const active = (saved.url&&saved.key)?saved:(builtinOn?BUILTIN_CLOUD:{});

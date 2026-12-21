@@ -2334,6 +2334,7 @@ h1,h2,h3,.disp{font-family:Fraunces,Georgia,serif}
 button{font-family:inherit;cursor:pointer}
 input,select,textarea{font-family:inherit;font-size:15px}
 .hidden{display:none!important}
+.is-staff .admin-only{display:none!important}
 
 /* layout */
 .app{max-width:1080px;margin:0 auto;padding:0 16px 96px}
@@ -2631,7 +2632,7 @@ footer.appver{text-align:center;padding:18px 16px 28px}
     <button data-tab="jars" onclick="setTab('jars')">Empty jars</button>
     <button data-tab="transactions" onclick="setTab('transactions')">History</button>
     <button data-tab="forecast" onclick="setTab('forecast')">Forecast</button>
-    <button data-tab="team" onclick="setTab('team')">Team</button>
+    <button data-tab="team" class="admin-only" onclick="setTab('team')">Team</button>
     <button data-tab="settings" onclick="setTab('settings')">Settings & Export</button>
   </nav>
 
@@ -2812,12 +2813,12 @@ footer.appver{text-align:center;padding:18px 16px 28px}
       <button class="btn pri" onclick="xeroSyncNow()">Sync now</button>
       <div id="xeroSyncResult" class="small" style="margin-top:10px"></div>
     </div>
-    <div class="panel">
+    <div class="panel admin-only">
       <h3 class="disp">Unmapped Xero SKUs</h3>
       <p class="sub">Xero SKUs seen on a sale that don't match any product mapping yet — those sales weren't recorded in stock. Use <b>Map</b> to link a SKU to a product, or <b>Ignore</b> if it isn't stock (e.g. freight). Mapping only affects sales synced from now on; sales already missed need a manual adjustment.</p>
       <div id="xeroUnmappedList"></div>
     </div>
-    <div class="panel">
+    <div class="panel admin-only">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:3px">
         <h3 class="disp" style="margin:0">Data storage</h3>
         <span id="modePill" class="modepill"></span>
@@ -2853,7 +2854,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.12", APP_DATE = "2026-12-21";
+const APP_VERSION = "v1.13", APP_DATE = "2026-12-21";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -2936,10 +2937,10 @@ async function initStore(){
 /* Supabase returns at most 1,000 rows per request, so large tables are fetched in
    pages and joined. Stable ordering (with id as tiebreaker) keeps pages from
    skipping or repeating rows. If any page fails the whole refresh fails, as before. */
-async function fetchAllRows(table, orderCol, ascending){
+async function fetchAllRows(table, orderCol, ascending, cols){
   const PAGE=1000; let from=0, all=[];
   for(;;){
-    const r=await sb.from(table).select("*")
+    const r=await sb.from(table).select(cols||"*")
       .order(orderCol,{ascending:ascending}).order("id",{ascending:true})
       .range(from,from+PAGE-1);
     if(r.error) return {data:null,error:r.error};
@@ -2953,7 +2954,7 @@ async function pullCloud(){
   const [p,t,u]=await Promise.all([
     fetchAllRows("products","product_name",true),
     fetchAllRows("transactions","added",false),
-    fetchAllRows("app_users","username",true)
+    fetchAllRows("app_users","username",true,"id,username,role,created_at")   // never the password hash
   ]);
   if(p.error||t.error||u.error) throw (p.error||t.error||u.error);
   state.products=p.data||[]; state.transactions=t.data||[]; state.users=u.data||[];
@@ -3130,8 +3131,20 @@ function updateSyncBadge(){
 async function doLogin(){
   const u=$("#li-user").value.trim(), p=$("#li-pass").value;
   if(!u||!p){$("#li-err").textContent="Enter your username and password.";return;}
+  $("#li-err").textContent="";
   const h=await sha256(p);
-  const found=state.users.find(x=>x.username.toLowerCase()===u.toLowerCase()&&x.password_hash===h);
+  let found=null;
+  if(mode==="cloud"&&sb){
+    // checked inside the database — password hashes are never downloaded
+    try{
+      const r=await sb.rpc("verify_login",{p_username:u,p_hash:h});
+      if(r.error) throw r.error;
+      const row=(r.data||[])[0];
+      if(row){ found=state.users.find(x=>x.id===row.id)||row; found.role=row.role; if(!state.users.some(x=>x.id===row.id)) state.users.push(found); }
+    }catch(e){ $("#li-err").textContent=isNetworkError(e)?"Signing in needs signal. Try again when you're connected.":"Couldn't check the login: "+errMsg(e); return; }
+  } else {
+    found=state.users.find(x=>x.username.toLowerCase()===u.toLowerCase()&&x.password_hash===h);
+  }
   if(!found){$("#li-err").textContent="Username or password is incorrect.";return;}
   curUser=found;
   const sess=JSON.stringify({id:found.id,username:found.username});
@@ -3141,8 +3154,14 @@ async function doLogin(){
   showApp();
 }
 function logout(){sessionStorage.removeItem(SS_USER);localStorage.removeItem(SS_USER);curUser=null;location.reload();}
+/* Roles: admins can do everything; staff don't see (and can't run) the admin-only actions.
+   Local mode (no cloud, one device) has no roles. */
+function isAdmin(){ return mode!=="cloud" || !!(curUser&&curUser.role==="admin"); }
+function requireAdmin(){ if(isAdmin()) return true; toast("Only an admin can do that."); return false; }
+function applyRole(){ document.body.classList.toggle("is-staff",!isAdmin()); if(!isAdmin()&&tab==="team") setTab("dashboard"); }
 function showApp(){
   $("#loginView").classList.add("hidden"); $("#appView").classList.remove("hidden");
+  applyRole();
   $("#curUser").textContent=curUser.username;
   if($("#hideEmpty")) $("#hideEmpty").checked = localStorage.getItem("manawa_hideempty")!=="0"; // default on
   renderAll();
@@ -3835,6 +3854,7 @@ function pairMoves(rows){
   return items;
 }
 async function deleteMove(outId,inId){
+  if(!requireAdmin()) return;
   const o=state.transactions.find(x=>x.id===outId), i=state.transactions.find(x=>x.id===inId); if(!o||!i)return;
   if(!confirm(`Delete this Move of ${Math.abs(+i.quantity||0)} (${locLabel(o.location)} → ${locLabel(i.location)})? Both stock counts will be put back.`))return;
   { const pre=txnProduct(o); if(pre) await refreshProductStock(pre.id); }
@@ -3868,7 +3888,7 @@ function renderTxns(){
       <td data-l="Location">${dot(out.location)}${esc(locLabel(out.location))} → ${dot(inn.location)}${esc(locLabel(inn.location))}</td>
       <td class="small" data-l="By">${esc(inn.team_member)}</td>
       <td class="small muted" data-l="Note">${esc(inn.comments||out.comments||'')}</td>
-      <td class="t-acts"><button class="btn sm ghost" onclick="openDocket('${out.id}')">Docket</button><button class="btn sm ghost danger" onclick="deleteMove('${out.id}','${inn.id}')">Delete</button></td>
+      <td class="t-acts"><button class="btn sm ghost" onclick="openDocket('${out.id}')">Docket</button><button class="btn sm ghost danger admin-only" onclick="deleteMove('${out.id}','${inn.id}')">Delete</button></td>
     </tr>`;
       }
       const r=item.r;
@@ -4077,7 +4097,7 @@ function openTxnEdit(id){
   </div>
   <div class="field"><label>Note</label><input id="e-note" value="${esc(t.comments||'')}"/></div>
   <div class="modal-acts">
-    <button class="btn danger" onclick="deleteTxn('${id}')">Delete</button>
+    <button class="btn danger admin-only" onclick="deleteTxn('${id}')">Delete</button>
     <button class="btn" onclick="closeModal()">Cancel</button>
     <button class="btn pri" onclick="saveTxnEdit('${id}')">Save</button>
   </div>`);
@@ -4103,6 +4123,7 @@ async function saveTxnEdit(id){
   toast(t.source==="xero_backfill"?"Saved (history only — stock not changed).":pOld||pNew?"Saved and balance adjusted.":"Saved (no matching batch to adjust).");
 }
 async function deleteTxn(id){
+  if(!requireAdmin()) return;
   const t=state.transactions.find(x=>x.id===id); if(!t)return;
   const histOnly=t.source==="xero_backfill";
   if(!confirm(histOnly?`Delete this history-only Xero row (${Math.abs(+t.quantity||0)})? Stock will not change.`:`Delete this ${t.transaction_type} of ${Math.abs(+t.quantity||0)}? The batch balance will be put back.`))return;
@@ -4124,6 +4145,7 @@ function renderUsers(){
   </div>`).join("");
 }
 async function addUser(){
+  if(!requireAdmin()) return;
   const u=$("#nu-user").value.trim(), p=$("#nu-pass").value;
   if(!u||!p){$("#nu-err").textContent="Enter a username and password.";return;}
   if(state.users.some(x=>x.username.toLowerCase()===u.toLowerCase())){$("#nu-err").textContent="That username already exists.";return;}
@@ -4133,6 +4155,7 @@ async function addUser(){
   renderUsers(); toast("Added "+u);
 }
 async function delUser(id){
+  if(!requireAdmin()) return;
   if(state.users.length<=1){toast("Keep at least one login.");return;}
   if(id===curUser.id&&!confirm("Remove your own login? You'll be signed out."))return;
   state.users=state.users.filter(x=>x.id!==id); await removeUserDB(id);
@@ -4180,6 +4203,7 @@ async function renderXeroUnmappedList(){
 let xeroUnmappedCache=[];
 /* Mark a Xero SKU as "not stock" (freight, soap, apparel…) so the sync skips it quietly. */
 async function ignoreXeroSku(i){
+  if(!requireAdmin()) return;
   const u=xeroUnmappedCache[i]; if(!u||mode!=="cloud"||!sb) return;
   if(!confirm(`Ignore "${u.xero_sku}"? Future sales of this SKU will be skipped and won't change stock.`)) return;
   try{
@@ -4191,6 +4215,7 @@ async function ignoreXeroSku(i){
 }
 /* Link a Xero SKU to one of your products (chosen from the existing Stock list, never typed). */
 function openMapXeroSku(i){
+  if(!requireAdmin()) return;
   const u=xeroUnmappedCache[i]; if(!u) return;
   const names=[...new Set(state.products.map(p=>p.product_name).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
   modal._xeroMapIdx=i;
@@ -4215,6 +4240,7 @@ function xeroMapFill(){
   $("#xm-hint").textContent=mgos.length>1?"This product exists in more than one MGO grade — choose one, otherwise the sync will skip these sales rather than guess.":"";
 }
 async function saveXeroMap(){
+  if(!requireAdmin()) return;
   const u=xeroUnmappedCache[modal._xeroMapIdx]; if(!u||mode!=="cloud"||!sb) return;
   const name=$("#xm-name").value; if(!name){ toast("Choose a product."); return; }
   const blend=$("#xm-blend").value||null, mgo=$("#xm-mgo").value||null;
@@ -4226,6 +4252,7 @@ async function saveXeroMap(){
   }catch(e){ toast("Couldn't save: "+(e.message||e)); }
 }
 async function dismissXeroUnmapped(id){
+  if(!requireAdmin()) return;
   if(mode!=="cloud"||!sb) return;
   try{ await sb.from("xero_unmapped_skus").delete().eq("id",id); renderXeroUnmappedList(); toast("Dismissed."); }
   catch(e){ toast("Couldn't dismiss: "+(e.message||e)); }
@@ -4351,6 +4378,7 @@ async function installApp(){
 window.addEventListener("beforeinstallprompt",e=>{ e.preventDefault(); deferredPrompt=e; updateInstallUI(); });
 window.addEventListener("appinstalled",()=>{ deferredPrompt=null; updateInstallUI(); toast("Installed."); });
 async function connectCloud(){
+  if(!requireAdmin()) return;
   const url=$("#sb-url").value.trim(), key=$("#sb-key").value.trim();
   if(!url||!key){toast("Enter both the URL and key.");return;}
   if(!window.supabase){toast("Supabase library didn't load — check your connection.");return;}
@@ -4363,8 +4391,10 @@ async function connectCloud(){
     toast("Connected. Reloading…"); setTimeout(()=>location.reload(),700);
   }catch(e){toast("Couldn't connect: "+(e.message||e));}
 }
-function disconnectCloud(){localStorage.removeItem(LS_CFG);localStorage.setItem("manawa_forcelocal","1");toast("Back to local on this device. Reloading…");setTimeout(()=>location.reload(),600);}
+function disconnectCloud(){
+  if(!requireAdmin()) return; localStorage.removeItem(LS_CFG);localStorage.setItem("manawa_forcelocal","1");toast("Back to local on this device. Reloading…");setTimeout(()=>location.reload(),600);}
 async function wipeAll(){
+  if(!requireAdmin()) return;
   const where = mode==="cloud" ? "the cloud — every device sharing this project" : "this device";
   if(!confirm(`Wipe ALL products and movement history from ${where}?\n\nTeam logins are kept. This cannot be undone.`)) return;
   if(mode==="cloud" && !(sb&&online)){ toast("Connect to the internet first to wipe cloud data."); return; }
@@ -4501,7 +4531,7 @@ function openProduct(id){
     <datalist id="blendOptions">${[...new Set(state.products.map(x=>x.blend).filter(Boolean))].sort().map(b=>`<option value="${esc(b)}">`).join("")}</datalist></div>
   <div class="field"><label>Comments</label><textarea id="m-comments" placeholder="Notes for the team…">${f('comments')}</textarea></div>
   <div class="modal-acts">
-    ${p?`<button class="btn danger" onclick="deleteProduct('${p.id}')">Delete</button>`:''}
+    ${p?`<button class="btn danger admin-only" onclick="deleteProduct('${p.id}')">Delete</button>`:''}
     <button class="btn" onclick="closeModal()">Cancel</button>
     <button class="btn pri" onclick="saveProduct('${id||''}')">${p?'Save changes':'Add product'}</button>
   </div>`);  boxInit();
@@ -4607,6 +4637,7 @@ function onProductNameChange(){
   }
 }
 async function deleteProduct(id){
+  if(!requireAdmin()) return;
   if(!confirm("Delete this batch? Its history stays in the record."))return;
   state.products=state.products.filter(x=>x.id!==id); await removeProduct(id);
   closeModal(); render(); toast("Deleted.");
@@ -4933,7 +4964,7 @@ function parseImport(buf, fname){
   <p class="small muted" style="margin-bottom:14px">Either way, your transaction history is untouched. Replace all can't be undone — export a backup first if unsure.</p>
   <div class="modal-acts" style="flex-wrap:wrap">
     <button class="btn" onclick="closeModal()">Cancel</button>
-    <button class="btn danger" onclick="applyImport(true)">Replace all</button>
+    <button class="btn danger admin-only" onclick="applyImport(true)">Replace all</button>
     <button class="btn pri" onclick="applyImport(false)">Merge</button>
   </div>`);
 }
@@ -5025,6 +5056,7 @@ async function applyBatchUpdate(){
   closeModal(); render(); toast(`Updated ${n} product${n===1?'':'s'} in ${b}.`);
 }
 async function applyImport(replace){
+  if(replace&&!requireAdmin()) return;
   if(!pendingImport||!pendingImport.rows.length){closeModal();return;}
   const {rows,present}=pendingImport;
   let added=0,updated=0;

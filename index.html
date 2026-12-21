@@ -2837,7 +2837,7 @@ const typeLabel=t=>TYPE_LABELS[t]||t;
 const LS_DATA="manawa_data_v1", LS_CFG="manawa_cfg_v1", SS_USER="manawa_user",
       LS_QUEUE="manawa_queue_v1", LS_CACHE="manawa_cloudcache_v1";
 
-let state={products:[],transactions:[],users:[],jars:[],pendingMovements:[]};
+let state={products:[],transactions:[],users:[],jars:[],jarTxns:[],pendingMovements:[]};
 let mode="local", sb=null, curUser=null, tab="dashboard", openGroups={};
 let online = navigator.onLine, queue = [], lastSyncError = "";
 
@@ -2869,10 +2869,10 @@ function enqueue(op){op.qid=uid("q");op.ts=Date.now();queue.push(op);saveQueue()
 function saveCache(){
   /* Offline copy only: keep it small so iPhone storage (~5 MB) can never block a save. Never throws. */
   try{
-    const slim=Object.assign({},state,{transactions:(state.transactions||[]).slice(0,300)});
+    const slim=Object.assign({},state,{transactions:(state.transactions||[]).slice(0,300),jarTxns:(state.jarTxns||[]).slice(0,200)});
     localStorage.setItem(LS_CACHE,JSON.stringify(slim));
   }catch(e){
-    try{ const tiny=Object.assign({},state,{transactions:[]}); localStorage.setItem(LS_CACHE,JSON.stringify(tiny)); }
+    try{ const tiny=Object.assign({},state,{transactions:[],jarTxns:[]}); localStorage.setItem(LS_CACHE,JSON.stringify(tiny)); }
     catch(e2){ try{localStorage.removeItem(LS_CACHE);}catch(e3){} }
   }
 }
@@ -2922,6 +2922,7 @@ async function pullCloud(){
   if(p.error||t.error||u.error) throw (p.error||t.error||u.error);
   state.products=p.data||[]; state.transactions=t.data||[]; state.users=u.data||[];
   try{ const j=await sb.from("jars").select("*").order("name"); if(!j.error) state.jars=j.data||[]; }catch(e){ /* jars table optional */ }
+  try{ const jt=await sb.from("jar_transactions").select("*").order("added",{ascending:false}).limit(500); if(!jt.error) state.jarTxns=jt.data||[]; }catch(e){ /* jar history optional */ }
   try{ const pm=await sb.from("pending_bottling_movements").select("*").eq("status","pending").order("created_at",{ascending:false}); if(!pm.error) state.pendingMovements=pm.data||[]; }catch(e){ /* optional — Shed Records integration */ }
   try{ const s=await sb.from("app_settings").select("key,value"); if(!s.error){ settingsKV={}; (s.data||[]).forEach(r=>settingsKV[r.key]=r.value); } }catch(e){ /* settings optional */ }
 }
@@ -3059,16 +3060,47 @@ function setTab(t){
 const jarLow=j=>(+j.reorder_point||0)>0 && (+j.quantity||0)<=(+j.reorder_point||0);
 async function toggleJarDeduct(){ await setSetting("jars_autodeduct", $("#jarDeduct").checked?"true":"false"); toast($("#jarDeduct").checked?"Auto-deduct on.":"Auto-deduct off."); }
 /* Deduct empty jars matching a honey jar size (used when bottling/IN). Returns the jar type or null. */
-async function deductJars(jarSize, qty){
+async function deductJars(jarSize, qty, src){
   if(getSetting("jars_autodeduct","false")!=="true") return null;
   if(!qty||qty<=0||!jarSize||!state.jars) return null;
   const sz=String(jarSize).trim().toLowerCase();
   const jt=state.jars.find(j=>(j.jar_size||"").trim().toLowerCase()===sz)
         || state.jars.find(j=>(j.name||"").toLowerCase().includes(sz));
   if(!jt) return null;
-  jt.quantity=Math.max(0,(+jt.quantity||0)-qty);
+  const before=+jt.quantity||0;
+  jt.quantity=Math.max(0,before-qty);
   await persistJar(jt);
+  await logJar(jt,"AUTO USED",(+jt.quantity||0)-before,{product_name:src&&src.product_name,batch:src&&src.batch,
+    comments:(jt.quantity===0&&before<qty)?`bottled ${qty.toLocaleString()}, only ${before.toLocaleString()} in stock`:""});
   return jt;
+}
+/* ---------- empty-jar history (jar_transactions) ---------- */
+const JAR_TXN_LABELS={ "RECEIVED":"Received", "USED":"Used", "AUTO USED":"Used by bottling", "COUNT EDIT":"Count edited" };
+async function logJar(j,type,delta,extra){
+  if(!delta && type!=="COUNT EDIT") return;
+  const t={id:uid("jt"),jar_id:j.id,jar_name:j.name,added:nowISO(),type,quantity:delta,balance_after:+j.quantity||0,
+    team_member:curUser?curUser.username:"",comments:(extra&&extra.comments)||"",
+    product_name:(extra&&extra.product_name)||"",batch:(extra&&extra.batch)||""};
+  if(!state.jarTxns) state.jarTxns=[];
+  state.jarTxns.unshift(t);
+  if(mode==="cloud") await cloudWrite({kind:"insert",table:"jar_transactions",payload:t}); else saveLocal();
+}
+async function openJarHistory(id){
+  const j=state.jars.find(x=>x.id===id); if(!j) return;
+  let rows=(state.jarTxns||[]).filter(t=>t.jar_id===id);
+  modal(`<h3 class="disp">History — ${esc(j.name)}</h3><p class="desc">In stock now: <b>${(+j.quantity||0).toLocaleString()}</b>. Newest first.</p><div id="jh-list"><div class="muted small">Loading…</div></div>
+  <div class="modal-acts"><button class="btn" onclick="closeModal()">Close</button></div>`);
+  if(mode==="cloud"&&sb&&online){
+    try{ const r=await sb.from("jar_transactions").select("*").eq("jar_id",id).order("added",{ascending:false}).limit(300);
+      if(!r.error){ const seen=new Set((r.data||[]).map(x=>x.id)); rows=(r.data||[]).concat(rows.filter(x=>!seen.has(x.id))); } }catch(e){}
+  }
+  rows.sort((a,b)=>String(b.added).localeCompare(String(a.added)));
+  const host=$("#jh-list"); if(!host) return;
+  if(!rows.length){ host.innerHTML=`<div class="empty"><b>No history yet</b>Changes are recorded from now on: Received, Used, bottling, and count edits.</div>`; return; }
+  host.innerHTML=`<div class="tablewrap"><table class="cardrows"><thead><tr><th>When</th><th>What</th><th>Qty</th><th>After</th><th>Who</th><th>Note</th></tr></thead><tbody>${rows.map(t=>{
+    const q=+t.quantity||0;
+    const what=esc(JAR_TXN_LABELS[t.type]||t.type)+(t.product_name?` <span class="muted">— ${esc(t.product_name)}${t.batch?' · '+esc(t.batch):''}</span>`:'');
+    return `<tr><td data-l="When">${fmtDate(t.added)}</td><td data-l="What">${what}</td><td data-l="Qty"><b style="color:${q<0?'var(--warn)':'var(--ok,#2e7d4f)'}">${q>0?'+':''}${q.toLocaleString()}</b></td><td data-l="After">${(+t.balance_after||0).toLocaleString()}</td><td data-l="Who">${esc(t.team_member||'')}</td><td data-l="Note">${esc(t.comments||'')}</td></tr>`;}).join("")}</tbody></table></div>`;
 }
 function renderJars(){
   if(!state.jars) state.jars=[];
@@ -3092,6 +3124,7 @@ function renderJars(){
       <div class="b-acts" style="margin-left:12px">
         <button class="btn sm pri" onclick="adjustJar('${j.id}','in')">Received</button>
         <button class="btn sm" onclick="adjustJar('${j.id}','out')">Used</button>
+        <button class="btn sm ghost" onclick="openJarHistory('${j.id}')">History</button>
         <button class="btn sm ghost" onclick="openJar('${j.id}')">Edit</button>
       </div>
     </div></div>`;
@@ -3132,10 +3165,13 @@ async function saveJar(id){
   const name=$("#j-name").value.trim();
   if(!name){toast("Enter a jar type/name.");return;}
   const data={name,jar_size:$("#j-size").value.trim(),quantity:+$("#j-qty").value||0,reorder_point:+$("#j-min").value||0,supplier:$("#j-sup").value.trim(),comments:$("#j-com").value.trim()};
-  let rec;
-  if(id){rec=state.jars.find(x=>x.id===id);Object.assign(rec,data);}
+  let rec, before=0;
+  if(id){rec=state.jars.find(x=>x.id===id);before=+rec.quantity||0;Object.assign(rec,data);}
   else{rec={id:uid("j"),...data};state.jars.push(rec);}
-  await persistJar(rec); closeModal(); renderJars(); toast(id?"Saved.":"Jar type added.");
+  await persistJar(rec);
+  if(!id) await logJar(rec,"COUNT EDIT",+rec.quantity||0,{comments:"New jar type"});
+  else if((+rec.quantity||0)!==before) await logJar(rec,"COUNT EDIT",(+rec.quantity||0)-before,{comments:"Edited in jar type"});
+  closeModal(); renderJars(); toast(id?"Saved.":"Jar type added.");
 }
 async function deleteJar(id){
   if(!confirm("Delete this jar type?"))return;
@@ -3146,9 +3182,11 @@ function adjustJar(id,dir){
   const j=state.jars.find(x=>x.id===id); if(!j)return;
   const inn=dir==="in";
   modal(`<h3 class="disp">${inn?'Jars received':'Jars used'}</h3><p class="desc">${esc(j.name)} — in stock ${(+j.quantity||0).toLocaleString()}</p>
-  <div class="field"><label>Quantity ${inn?'received':'used'}</label><input id="j-adj" type="number" min="0" placeholder="0"/></div>
+  <div class="field"><label>Quantity ${inn?'received':'used'}</label><input id="j-adj" type="number" min="0" placeholder="0"/>${boxHelper("j-adj",j.jar_size)}</div>
+  <div class="field"><label>Note / comment</label><input id="j-note" placeholder="${inn?'e.g. supplier, invoice no.':'optional'}"/></div>
   <div class="modal-acts"><button class="btn" onclick="closeModal()">Cancel</button>
   <button class="btn pri" onclick="commitJarAdj('${id}','${dir}')">${inn?'Add':'Subtract'}</button></div>`);
+  boxInit();
 }
 async function commitJarAdj(id,dir){
   const j=state.jars.find(x=>x.id===id); if(!j)return;
@@ -3156,7 +3194,9 @@ async function commitJarAdj(id,dir){
   const cur=+j.quantity||0;
   if(dir==="out"&&cur-q<0){toast(`Only ${cur.toLocaleString()} in stock — not saved.`);return;}
   j.quantity=dir==="in"?cur+q:cur-q;
-  await persistJar(j); closeModal(); renderJars(); toast(dir==="in"?`Added ${q}.`:`Used ${q}.`);
+  await persistJar(j);
+  await logJar(j,dir==="in"?"RECEIVED":"USED",dir==="in"?q:-q,{comments:joinNote($("#j-note").value.trim(),boxNote("j-adj"))});
+  closeModal(); renderJars(); toast(dir==="in"?`Added ${q}.`:`Used ${q}.`);
 }
 
 /* ---------- pending movements (from the Manawa Shed Records app) ---------- */
@@ -3244,7 +3284,7 @@ async function confirmPending(id){
   state.transactions.unshift(tx);
   await persistProduct(p); await persistTxns([tx]);
   let jarNote="";
-  try{ const jt=await deductJars(p.jar_size,qty); if(jt) jarNote=` · ${qty.toLocaleString()} ${jt.name} used (${(+jt.quantity||0).toLocaleString()} left)`; }catch(e){}
+  try{ const jt=await deductJars(p.jar_size,qty,p); if(jt) jarNote=` · ${qty.toLocaleString()} ${jt.name} used (${(+jt.quantity||0).toLocaleString()} left)`; }catch(e){}
   await updatePendingStatus(r.id,"confirmed");
   state.pendingMovements=(state.pendingMovements||[]).filter(x=>x.id!==r.id);
   render(); renderPending(); toast(`Confirmed — +${qty.toLocaleString()} ${p.product_name}.`+jarNote);
@@ -4293,7 +4333,7 @@ async function saveBatchAdd(){
         woo_id:src?src.woo_id||"":"", woo_variation_id:src?src.woo_variation_id||"":"", comments:""};
       state.products.push(rec); await persistProduct(rec); added++;
     }
-    if(line.units>0){ const jt=await deductJars(line.size,line.units); if(jt) jarNotes.push(`${line.units} ${jt.name}`); }
+    if(line.units>0){ const jt=await deductJars(line.size,line.units,{product_name:line.name,batch}); if(jt) jarNotes.push(`${line.units} ${jt.name}`); }
   }
   closeModal(); render();
   toast(`Batch ${batch}: ${added} added${updated?`, ${updated} topped up`:''}${jarNotes.length?` · jars used: ${jarNotes.join(", ")}`:''}.`);
@@ -4429,7 +4469,7 @@ async function saveProduct(id){
     if(changed) await persistProductFields(s,["min_stock_alert","woo_id","woo_variation_id"]);
   }
   let jarNote="";
-  if(!id){ const initial=(+data.waitawa||0)+(+data.mataatua||0); if(initial>0){ const jt=await deductJars(data.jar_size,initial); if(jt) jarNote=` · ${initial.toLocaleString()} ${jt.name} used`; } }
+  if(!id){ const initial=(+data.waitawa||0)+(+data.mataatua||0); if(initial>0){ const jt=await deductJars(data.jar_size,initial,rec); if(jt) jarNote=` · ${initial.toLocaleString()} ${jt.name} used`; } }
   closeModal(); render(); toast((id?"Saved.":"Product added.")+jarNote);
 }
 /* When the product name matches an existing product, show that product's reorder point. */
@@ -4558,7 +4598,7 @@ async function commitTxn(id,type){
   state.transactions.unshift(tx);
   await persistProduct(p); await persistTxns([tx]);
   let jarNote="";
-  if(type==="IN"){ const jt=await deductJars(p.jar_size,q); if(jt) jarNote=` · ${q.toLocaleString()} ${jt.name} used (${(+jt.quantity||0).toLocaleString()} left)`; }
+  if(type==="IN"){ const jt=await deductJars(p.jar_size,q,p); if(jt) jarNote=` · ${q.toLocaleString()} ${jt.name} used (${(+jt.quantity||0).toLocaleString()} left)`; }
   closeModal(); render(); toast(type+" recorded."+jarNote);
 }
 

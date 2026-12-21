@@ -2839,7 +2839,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.8", APP_DATE = "2026-12-21";
+const APP_VERSION = "v1.9", APP_DATE = "2026-12-21";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -3281,6 +3281,12 @@ async function updatePendingStatus(id,status){
   // applies once the queue actually drains in order.
   if(mode==="cloud") await cloudWrite({kind:"update",table:"pending_bottling_movements",id,payload:{status,reviewed_at:nowISO()}});
 }
+/* Tidy a jar size to the standard form: "30kgs" → "30kg", "500 g" → "500g", "500G" → "500g".
+   Anything after the size stays (e.g. "250g glass" is kept as its own size). */
+function normSize(s){
+  return String(s||"").trim().replace(/\s+/g," ")
+    .replace(/^(\d+(?:\.\d+)?)\s*(kgs|kg|g)\b/i,(m,n,u)=>n+u.toLowerCase().replace(/^kgs$/,"kg"));
+}
 async function confirmPending(id){
   const r=(state.pendingMovements||[]).find(x=>x.id===id); if(!r)return;
   const qty=+r.quantity||0;
@@ -3294,7 +3300,7 @@ async function confirmPending(id){
     p[locKey]=(+p[locKey]||0)+qty;
   } else {
     p={ id:uid("p"), sku:uid("sku"), product_name:r.product_name||"Unnamed product", batch:r.batch_no||"",
-        jar_size:r.jar_size||"", blend:r.blend||"", mgo:r.mgo||"", original_stock:qty, min_stock_alert:0,
+        jar_size:normSize(r.jar_size), blend:r.blend||"", mgo:r.mgo||"", original_stock:qty, min_stock_alert:0,
         waitawa:0, mataatua:0, labelled:0, comments:"Created from a Shed Records pending movement.", date:"" };
     p[locKey]=qty;
     state.products.push(p);
@@ -5003,12 +5009,12 @@ function dataCheckIssues(){
   const byKey={};
   ps.forEach(p=>{ const k=[p.product_name,p.batch,p.jar_size,p.blend,p.mgo].map(x=>String(x||"").trim()).join("|"); (byKey[k]=byKey[k]||[]).push(p); });
   const dup=Object.values(byKey).filter(a=>a.length>1).flat();
-  const size=ps.filter(p=>!/^\d+(\.\d+)?(g|kg)$/.test(String(p.jar_size||"").trim()));
+  const size=ps.filter(p=>{ const j=String(p.jar_size||""); return !/^\d+(\.\d+)?(g|kg)\b/.test(j) || normSize(j)!==j; });   // blank, or not in standard form ("250g glass" is allowed)
   return [
     {key:"neg",title:"Stock below zero",help:"Waitawa or Mataatua is negative — usually a sale or move recorded before stock was entered.",list:neg},
     {key:"lab",title:"Labelled more than Mataatua",help:"Labelled jars can't be more than the jars at Mataatua.",list:lab},
     {key:"dup",title:"Duplicate batches",help:"Same name, batch, size, blend and MGO. Delete one, or change its batch if they really differ.",list:dup},
-    {key:"size",title:"Jar size written differently",help:"Sizes should look like 250g or 3kg. Others won't match empty-jar deduction or the boxes helper.",list:size}
+    {key:"size",title:"Jar size written differently",help:"Sizes should look like 250g or 3kg (extra words like \"250g glass\" are fine). Others won't match empty-jar deduction or the boxes helper.",list:size}
   ];
 }
 function renderDataCheck(){

@@ -3381,7 +3381,7 @@ function computeForecast(group){
     .filter(t => group.items.some(p=>p.product_name===t.product_name)
                  && (t.blend||"")===groupBlend
                  && (t.mgo||"")===groupMgo)
-    .map(t => ({ qty:+t.quantity||0, date:new Date(t.added) }))
+    .map(t => ({ qty:Math.abs(+t.quantity||0), date:new Date(t.added) }))   // sales size; works whether Xero rows are stored + (old) or − (from 2026-12-21)
     .filter(t => !isNaN(t.date));
 
   if(!matched.length){

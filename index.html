@@ -2854,7 +2854,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.13", APP_DATE = "2026-12-21";
+const APP_VERSION = "v1.14", APP_DATE = "2026-12-21";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -3094,7 +3094,8 @@ async function persistJar(j){ if(mode==="cloud") await cloudWrite({kind:"upsert"
 async function removeJarDB(id){ if(mode==="cloud") await cloudWrite({kind:"delete",table:"jars",id}); else saveLocal(); }
 async function removeProduct(id){ if(mode==="cloud") await cloudWrite({kind:"delete",table:"products",id}); else saveLocal(); }
 async function persistTxns(arr){ if(mode==="cloud"){ for(const t of arr) await cloudWrite({kind:"insert",table:"transactions",payload:t}); } else saveLocal(); }
-async function persistUser(u){ if(mode==="cloud") await cloudWrite({kind:"upsert",table:"app_users",payload:u}); else saveLocal(); }
+/* New team member: a plain insert (not upsert) — after step A4 the public key can't read password_hash, and upsert needs to. */
+async function persistUser(u){ if(mode==="cloud") await cloudWrite({kind:"insert",table:"app_users",payload:u}); else saveLocal(); }
 async function removeUserDB(id){ if(mode==="cloud") await cloudWrite({kind:"delete",table:"app_users",id}); else saveLocal(); }
 
 /* connection changes + steady background retry (self-heals a stuck queue) */
@@ -4150,7 +4151,11 @@ async function addUser(){
   if(!u||!p){$("#nu-err").textContent="Enter a username and password.";return;}
   if(state.users.some(x=>x.username.toLowerCase()===u.toLowerCase())){$("#nu-err").textContent="That username already exists.";return;}
   const rec={id:uid("u"),username:u,password_hash:await sha256(p)};
-  state.users.push(rec); await persistUser(rec);
+  if(mode==="cloud"){
+    await persistUser(rec);
+    delete rec.password_hash; rec.role="staff";   // keep no hash in memory; new members start as staff
+    state.users.push(rec);
+  } else { state.users.push(rec); await persistUser(rec); }   // local mode signs in on this device, so it keeps the hash
   $("#nu-user").value="";$("#nu-pass").value="";$("#nu-err").textContent="";
   renderUsers(); toast("Added "+u);
 }

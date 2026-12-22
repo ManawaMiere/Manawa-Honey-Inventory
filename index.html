@@ -2376,6 +2376,8 @@ nav.tabs button.on{background:var(--ink);color:#fff}
 .btn.pri:hover{background:#EBB23A}
 .btn.ghost{background:transparent;border-color:transparent;color:var(--muted)}
 .btn.sm{padding:6px 10px;font-size:13px;border-radius:8px}
+.pwwrap{position:relative}.pwwrap input{width:100%;padding-right:84px}
+.pwshow{position:absolute;right:4px;top:50%;transform:translateY(-50%);min-height:36px;padding:4px 10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
 .btn.danger{color:var(--warn);border-color:#E7C7BC}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 
@@ -2609,7 +2611,7 @@ footer.appver{text-align:center;padding:18px 16px 28px}
     <h1 class="disp">Manawa Honey</h1>
     <p>Stock & shed transfers. Sign in to continue.</p>
     <div class="field"><label>Username</label><input id="li-user" autocomplete="username" placeholder="username"/></div>
-    <div class="field"><label>Password</label><input id="li-pass" type="password" autocomplete="current-password" placeholder="password"/></div>
+    <div class="field"><label>Password</label><div class="pwwrap"><input id="li-pass" type="password" autocomplete="current-password" placeholder="password"/><button type="button" class="pwshow" aria-label="Show password" aria-pressed="false" onclick="togglePw('li-pass',this)">👁 Show</button></div></div>
     <label class="chk" style="margin-bottom:14px;width:100%"><input type="checkbox" id="li-stay" checked/> Stay logged in on this device</label>
     <button class="btn pri" style="width:100%;justify-content:center;padding:12px" onclick="doLogin()">Sign in</button>
     <div class="err" id="li-err"></div>
@@ -2732,7 +2734,7 @@ footer.appver{text-align:center;padding:18px 16px 28px}
       <div id="userList"></div>
       <div class="row2" style="margin-top:14px">
         <div class="field" style="margin:0"><label>New username</label><input id="nu-user"/></div>
-        <div class="field" style="margin:0"><label>Password (at least 6)</label><input id="nu-pass" type="password"/></div>
+        <div class="field" style="margin:0"><label>Password (at least 6)</label><div class="pwwrap"><input id="nu-pass" type="password" autocomplete="new-password"/><button type="button" class="pwshow" aria-label="Show password" aria-pressed="false" onclick="togglePw('nu-pass',this)">👁 Show</button></div></div>
       </div>
       <button class="btn pri" style="margin-top:12px" onclick="addUser()">Add team member</button>
       <div class="err" id="nu-err"></div>
@@ -2856,7 +2858,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.17", APP_DATE = "2026-12-22";
+const APP_VERSION = "v1.18", APP_DATE = "2026-12-22";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -3222,6 +3224,7 @@ async function doLogin(){
   const stay=$("#li-stay")?$("#li-stay").checked:false;
   sessionStorage.removeItem(SS_USER); localStorage.removeItem(SS_USER);
   if(stay) localStorage.setItem(SS_USER,sess); else sessionStorage.setItem(SS_USER,sess);
+  $("#li-pass").value=""; hidePw();
   showApp();
 }
 async function logout(){ try{ if(sb&&sb.auth) await sb.auth.signOut({scope:"local"}); }catch(e){} sessionStorage.removeItem(SS_USER);localStorage.removeItem(SS_USER);curUser=null;location.reload();}
@@ -4229,6 +4232,13 @@ async function renderUsers(){
     <button class="btn sm danger" ${list.length<=1||u.id===curUser.id&&useFn?'disabled':''} onclick="delUser('${u.id}')">Remove</button></div>
   </div>`).join("")+(mode==="cloud"&&!useFn?`<div class="small muted" style="margin-top:8px">${authMode==="legacy"?"You're signed in the old way, so ✓ marks and password resets aren't available. Sign out and in again to move to the new login.":""}</div>`:"");
 }
+function togglePw(id,btn){
+  const el=$("#"+id); if(!el) return; const show=el.type==="password";
+  el.type=show?"text":"password"; btn.textContent=show?"🙈 Hide":"👁 Show";
+  btn.setAttribute("aria-pressed",String(show)); btn.setAttribute("aria-label",show?"Hide password":"Show password"); el.focus();
+}
+function hidePw(){ ["li-pass","nu-pass"].forEach(id=>{ const el=$("#"+id); if(!el) return; el.type="password";
+  const b=el.parentNode.querySelector(".pwshow"); if(b){ b.textContent="👁 Show"; b.setAttribute("aria-pressed","false"); b.setAttribute("aria-label","Show password"); } }); }
 async function addUser(){
   if(!requireAdmin()) return;
   const u=$("#nu-user").value.trim(), p=$("#nu-pass").value;
@@ -4247,7 +4257,7 @@ async function addUser(){
       state.users.push(rec);
     } else { state.users.push(rec); await persistUser(rec); }   // local mode signs in on this device, so it keeps the hash
   }
-  $("#nu-user").value="";$("#nu-pass").value="";$("#nu-err").textContent="";
+  $("#nu-user").value="";$("#nu-pass").value="";$("#nu-err").textContent=""; hidePw();
   renderUsers(); toast("Added "+u);
 }
 async function resetUserPw(id){

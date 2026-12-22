@@ -2573,6 +2573,8 @@ tr:last-child td{border-bottom:0}
 .mode-cloud{background:#E5F0F4;color:var(--waitawa)} .mode-local{background:#F2EAD8;color:#946A11}
 .userrow{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
 .userrow:last-child{border-bottom:0}
+.userrow{flex-wrap:wrap}.userrow>div[style*="flex:1"]{min-width:150px}
+.userbtns{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
 .ava{width:32px;height:32px;border-radius:9px;background:var(--paper);display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--honey-d)}
 
 /* toast */
@@ -2726,7 +2728,7 @@ footer.appver{text-align:center;padding:18px 16px 28px}
   <section id="tab-team" class="hidden">
     <div class="panel">
       <h3 class="disp">Team logins</h3>
-      <p class="sub">Admins add, remove and reset passwords. ✓ = moved to the new login (each person signs in once on v1.16 or newer).</p>
+      <p class="sub">Admins add, rename, remove, change roles and reset passwords. ✓ = moved to the new login (each person signs in once on v1.16 or newer).</p>
       <div id="userList"></div>
       <div class="row2" style="margin-top:14px">
         <div class="field" style="margin:0"><label>New username</label><input id="nu-user"/></div>
@@ -2854,7 +2856,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.16", APP_DATE = "2026-12-22";
+const APP_VERSION = "v1.17", APP_DATE = "2026-12-22";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -4221,8 +4223,10 @@ async function renderUsers(){
     <div class="ava">${esc((u.username||'?')[0]).toUpperCase()}</div>
     <div style="flex:1"><b>${esc(u.username)}</b>${u.id===curUser.id?' <span class="small muted">(you)</span>':''}
       <div class="small muted">${u.role==="admin"?"admin":"staff"}${u.moved===true?' · <span style="color:var(--ok)">✓ new login</span>':u.moved===false?' · not moved yet':''}${u.locked?' · <b style="color:var(--warn)">locked (too many wrong tries)</b>':''}</div></div>
-    ${useFn?`<button class="btn sm" onclick="resetUserPw('${u.id}')">Reset password</button>`:''}
-    <button class="btn sm danger" ${list.length<=1||u.id===curUser.id&&useFn?'disabled':''} onclick="delUser('${u.id}')">Remove</button>
+    <div class="userbtns">${useFn?`<button class="btn sm" onclick="renameUser('${u.id}')">Rename</button>
+    <button class="btn sm" ${u.id===curUser.id?'disabled title="You can\'t change your own role"':''} onclick="setUserRole('${u.id}','${u.role==="admin"?"staff":"admin"}')">${u.role==="admin"?"Make staff":"Make admin"}</button>
+    <button class="btn sm" onclick="resetUserPw('${u.id}')">Reset password</button>`:''}
+    <button class="btn sm danger" ${list.length<=1||u.id===curUser.id&&useFn?'disabled':''} onclick="delUser('${u.id}')">Remove</button></div>
   </div>`).join("")+(mode==="cloud"&&!useFn?`<div class="small muted" style="margin-top:8px">${authMode==="legacy"?"You're signed in the old way, so ✓ marks and password resets aren't available. Sign out and in again to move to the new login.":""}</div>`:"");
 }
 async function addUser(){
@@ -4255,6 +4259,32 @@ async function resetUserPw(id){
   let r; try{ r=await callFn("team-admin",{action:"reset",id,password:p}); }catch(e){ toast("Resetting a password needs signal."); return; }
   if(r.http!==200){ toast((r.data&&r.data.error)||"Couldn't reset."); return; }
   teamList=null; renderUsers(); toast(`Password reset for ${u.username}. Tell them the new one.`);
+}
+async function renameUser(id){
+  if(!requireAdmin()) return;
+  const u=(teamList||[]).find(x=>x.id===id)||state.users.find(x=>x.id===id); if(!u) return;
+  const n=(prompt(`New name for ${u.username}:`,u.username)||"").trim();
+  if(!n||n===u.username) return;
+  if(state.users.some(x=>x.id!==id&&x.username.toLowerCase()===n.toLowerCase())){ toast("That username is taken."); return; }
+  let r; try{ r=await callFn("team-admin",{action:"rename",id,username:n}); }catch(e){ toast("Renaming needs signal."); return; }
+  if(r.http!==200){ toast((r.data&&r.data.error)||"Couldn't rename."); return; }
+  const old=u.username;
+  state.users.forEach(x=>{ if(x.id===id) x.username=n; });
+  if(curUser&&curUser.id===id){
+    curUser.username=n; $("#curUser").textContent=n;
+    [localStorage,sessionStorage].forEach(st=>{ try{ const v=JSON.parse(st.getItem(SS_USER)||"null"); if(v){ v.username=n; st.setItem(SS_USER,JSON.stringify(v)); } }catch(e){} });
+  }
+  teamList=null; renderUsers(); toast(`${old} is now ${n}. They sign in as ${n}, same password.`);
+}
+async function setUserRole(id,role){
+  if(!requireAdmin()) return;
+  if(id===curUser.id){ toast("You can't change your own role."); return; }
+  const u=(teamList||[]).find(x=>x.id===id)||state.users.find(x=>x.id===id); if(!u) return;
+  if(!confirm(role==="admin"?`Make ${u.username} an admin? They'll be able to manage the team, delete batches and wipe data.`:`Make ${u.username} staff? They'll lose admin options.`)) return;
+  let r; try{ r=await callFn("team-admin",{action:"setrole",id,role}); }catch(e){ toast("Changing a role needs signal."); return; }
+  if(r.http!==200){ toast((r.data&&r.data.error)||"Couldn't change the role."); return; }
+  state.users.forEach(x=>{ if(x.id===id) x.role=role; });
+  teamList=null; renderUsers(); toast(`${u.username} is now ${role}. Takes effect next time they sign in.`);
 }
 async function delUser(id){
   if(!requireAdmin()) return;

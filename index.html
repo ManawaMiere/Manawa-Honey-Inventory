@@ -2726,11 +2726,11 @@ footer.appver{text-align:center;padding:18px 16px 28px}
   <section id="tab-team" class="hidden">
     <div class="panel">
       <h3 class="disp">Team logins</h3>
-      <p class="sub">Anyone signed in can add or remove team members.</p>
+      <p class="sub">Admins add, remove and reset passwords. ✓ = moved to the new login (each person signs in once on v1.16 or newer).</p>
       <div id="userList"></div>
       <div class="row2" style="margin-top:14px">
         <div class="field" style="margin:0"><label>New username</label><input id="nu-user"/></div>
-        <div class="field" style="margin:0"><label>Password</label><input id="nu-pass" type="password"/></div>
+        <div class="field" style="margin:0"><label>Password (at least 6)</label><input id="nu-pass" type="password"/></div>
       </div>
       <button class="btn pri" style="margin-top:12px" onclick="addUser()">Add team member</button>
       <div class="err" id="nu-err"></div>
@@ -2854,7 +2854,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.15", APP_DATE = "2026-12-21";
+const APP_VERSION = "v1.16", APP_DATE = "2026-12-22";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -2924,6 +2924,7 @@ function saveCache(){
 }
 function loadCache(){try{return JSON.parse(localStorage.getItem(LS_CACHE))}catch(e){return null}}
 
+let cloudCfg=null;
 async function initStore(){
   queue=loadQueue();
   const saved=JSON.parse(localStorage.getItem(LS_CFG)||"null");
@@ -2932,7 +2933,8 @@ async function initStore(){
   const cfg = forceLocal ? null : (saved&&saved.url&&saved.key ? saved : builtin);   // saved overrides built-in
   if(cfg&&cfg.url&&cfg.key&&window.supabase){
     mode="cloud";
-    try{ sb=window.supabase.createClient(cfg.url,cfg.key); }catch(e){ sb=null; }
+    cloudCfg=cfg;
+    try{ sb=window.supabase.createClient(cfg.url,cfg.key,{auth:{persistSession:true,autoRefreshToken:true,storageKey:"manawa_auth"}}); }catch(e){ sb=null; }
     const cached=loadCache(); if(cached&&cached.products) state=cached;   // show last-known data first
     if(sb&&online){
       try{ await pullCloud(); saveCache(); await flushQueue(); }
@@ -3138,32 +3140,89 @@ function updateSyncBadge(){
 }
 
 /* ---------- auth ---------- */
+/* ---------- Supabase Auth sign-in (v1.16) ----------
+   Each team member has a Supabase Auth login (made-up address from the username).
+   First sign-in on v1.16 moves the account across with the same password (server function auth-migrate).
+   If the new login can't be reached or set up, the old database check (verify_login) is used so nobody is locked out. */
+const AUTH_EMAIL_DOMAIN="manawa.local";   // must match the server functions
+function emailFor(username){ return String(username).trim().toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")+"@"+AUTH_EMAIL_DOMAIN; }
+async function callFn(name, body){
+  if(!cloudCfg) throw new Error("No cloud connection");
+  let token=cloudCfg.key;
+  try{ const s=await sb.auth.getSession(); if(s.data&&s.data.session) token=s.data.session.access_token; }catch(e){}
+  const r=await fetch(`${cloudCfg.url.replace(/\/$/,"")}/functions/v1/${name}`,{method:"POST",
+    headers:{"Content-Type":"application/json",apikey:cloudCfg.key,Authorization:"Bearer "+token},body:JSON.stringify(body||{})});
+  let data={}; try{ data=await r.json(); }catch(e){}
+  return {http:r.status, data};
+}
+function userFromAuth(user, typedName){
+  const md=(user&&user.app_metadata)||{}, um=(user&&user.user_metadata)||{};
+  const id=md.app_user_id||(user&&user.id);
+  const u=state.users.find(x=>x.id===id)||{id,username:um.username||typedName};
+  u.role=md.role||"staff"; u.authed=true;
+  if(!state.users.some(x=>x.id===u.id)) state.users.push(u);
+  return u;
+}
+let authMode="";   // "auth" (Supabase Auth) or "legacy" (old check) — shown in Team
+async function legacySignIn(u,h){
+  const r=await sb.rpc("verify_login",{p_username:u,p_hash:h});
+  if(r.error) throw r.error;
+  const row=(r.data||[])[0]; if(!row) return null;
+  const found=state.users.find(x=>x.id===row.id)||row; found.role=row.role;
+  if(!state.users.some(x=>x.id===row.id)) state.users.push(found);
+  return found;
+}
 async function doLogin(){
   const u=$("#li-user").value.trim(), p=$("#li-pass").value;
   if(!u||!p){$("#li-err").textContent="Enter your username and password.";return;}
   $("#li-err").textContent="";
   const h=await sha256(p);
-  let found=null;
+  let found=null; authMode="";
   if(mode==="cloud"&&sb){
-    // checked inside the database — password hashes are never downloaded
+    const fail=msg=>{ $("#li-err").textContent=msg; };
     try{
-      const r=await sb.rpc("verify_login",{p_username:u,p_hash:h});
-      if(r.error) throw r.error;
-      const row=(r.data||[])[0];
-      if(row){ found=state.users.find(x=>x.id===row.id)||row; found.role=row.role; if(!state.users.some(x=>x.id===row.id)) state.users.push(found); }
-    }catch(e){ $("#li-err").textContent=isNetworkError(e)?"Signing in needs signal. Try again when you're connected.":"Couldn't check the login: "+errMsg(e); return; }
+      let r=await sb.auth.signInWithPassword({email:emailFor(u),password:p});
+      if(r.error&&isNetworkError(r.error)) return fail("Signing in needs signal. Try again when you're connected.");
+      if(r.error){
+        // not moved across yet, or the password is wrong — ask the server
+        let m=await callFn("auth-migrate",{username:u,password:p});
+        if(m.data&&m.data.status==="weak"){
+          const np=prompt("Your password is shorter than 6 characters. Choose a new password (at least 6 characters):")||"";
+          if(np.length<6) return fail("A new password of at least 6 characters is needed.");
+          const np2=prompt("Type the new password again:")||"";
+          if(np!==np2) return fail("The two new passwords didn't match. Try again.");
+          m=await callFn("auth-migrate",{username:u,password:p,new_password:np});
+          if(m.data&&m.data.status==="ok") r=await sb.auth.signInWithPassword({email:emailFor(u),password:np});
+        } else if(m.data&&m.data.status==="ok"){
+          r=await sb.auth.signInWithPassword({email:emailFor(u),password:p});
+        } else if(m.data&&(m.data.status==="wrong"||m.data.status==="already")){
+          return fail("Username or password is incorrect.");
+        } else if(m.data&&m.data.status==="locked"){
+          return fail("Too many wrong tries. Try again after "+new Date(m.data.until).toLocaleTimeString("en-NZ",{hour:"numeric",minute:"2-digit"})+".");
+        } else {
+          // the new login couldn't be set up — fall back to the old check so nobody is locked out
+          found=await legacySignIn(u,h);
+          if(found){ authMode="legacy"; setTimeout(()=>toast("Signed in the old way — new login not set up yet"+(m.data&&m.data.message?": "+m.data.message:"")+". Please tell Jim."),400); }
+        }
+      }
+      if(!found&&r&&r.data&&r.data.session){ found=userFromAuth(r.data.user,u); authMode="auth"; }
+      else if(!found&&r&&r.error) return fail("Couldn't sign in: "+errMsg(r.error));
+    }catch(e){
+      if(isNetworkError(e)) return fail("Signing in needs signal. Try again when you're connected.");
+      try{ found=await legacySignIn(u,h); if(found) authMode="legacy"; }catch(e2){ return fail("Couldn't check the login: "+errMsg(e2)); }
+    }
   } else {
     found=state.users.find(x=>x.username.toLowerCase()===u.toLowerCase()&&x.password_hash===h);
   }
   if(!found){$("#li-err").textContent="Username or password is incorrect.";return;}
   curUser=found;
-  const sess=JSON.stringify({id:found.id,username:found.username});
+  const sess=JSON.stringify({id:found.id,username:found.username,auth:authMode==="auth"});
   const stay=$("#li-stay")?$("#li-stay").checked:false;
   sessionStorage.removeItem(SS_USER); localStorage.removeItem(SS_USER);
   if(stay) localStorage.setItem(SS_USER,sess); else sessionStorage.setItem(SS_USER,sess);
   showApp();
 }
-function logout(){sessionStorage.removeItem(SS_USER);localStorage.removeItem(SS_USER);curUser=null;location.reload();}
+async function logout(){ try{ if(sb&&sb.auth) await sb.auth.signOut({scope:"local"}); }catch(e){} sessionStorage.removeItem(SS_USER);localStorage.removeItem(SS_USER);curUser=null;location.reload();}
 /* Roles: admins can do everything; staff don't see (and can't run) the admin-only actions.
    Local mode (no cloud, one device) has no roles. */
 function isAdmin(){ return mode!=="cloud" || !!(curUser&&curUser.role==="admin"); }
@@ -3184,7 +3243,7 @@ function setTab(t){
   document.querySelectorAll("nav.tabs button").forEach(b=>b.classList.toggle("on",b.dataset.tab===t));
   try{ const on=document.querySelector("nav.tabs button.on"); if(on) on.scrollIntoView({inline:"nearest",block:"nearest"}); }catch(e){}
   ["dashboard","pending","jars","transactions","forecast","team","settings"].forEach(s=>$("#tab-"+s).classList.toggle("hidden",s!==t));
-  if(t==="transactions"){txnShown=TXN_PAGE;renderTxns();} if(t==="jars")renderJars(); if(t==="team")renderUsers(); if(t==="settings")renderSettings(); if(t==="pending")renderPending(); if(t==="forecast")renderForecast();
+  if(t==="transactions"){txnShown=TXN_PAGE;renderTxns();} if(t==="jars")renderJars(); if(t==="team"){teamList=null;renderUsers();} if(t==="settings")renderSettings(); if(t==="pending")renderPending(); if(t==="forecast")renderForecast();
 }
 
 /* ---------- empty jars (packaging) ---------- */
@@ -4147,30 +4206,67 @@ async function deleteTxn(id){
 }
 
 /* ---------- team view ---------- */
-function renderUsers(){
-  $("#userList").innerHTML=state.users.map(u=>`<div class="userrow">
-    <div class="ava">${esc(u.username[0]||'?').toUpperCase()}</div>
-    <div style="flex:1"><b>${esc(u.username)}</b>${u.id===curUser.id?' <span class="small muted">(you)</span>':''}</div>
-    <button class="btn sm danger" ${state.users.length<=1?'disabled':''} onclick="delUser('${u.id}')">Remove</button>
-  </div>`).join("");
+let teamList=null;   // from the team-admin server function (admins on the new login)
+async function renderUsers(){
+  const host=$("#userList"); if(!host) return;
+  const useFn=mode==="cloud"&&authMode==="auth"&&isAdmin();
+  if(useFn&&!teamList){
+    host.innerHTML=`<div class="muted small">Loading…</div>`;
+    try{ const r=await callFn("team-admin",{action:"list"}); if(r.http===200) teamList=r.data.users||[]; else host.innerHTML=`<div class="err">${esc((r.data&&r.data.error)||"Couldn't load the team.")}</div>`; }
+    catch(e){ host.innerHTML=`<div class="err">Couldn't load the team${isNetworkError(e)?" — needs signal":""}.</div>`; }
+    if(!teamList) return;
+  }
+  const list=useFn?teamList:state.users.map(u=>({id:u.id,username:u.username,role:u.role,moved:null,locked:false}));
+  host.innerHTML=list.map(u=>`<div class="userrow">
+    <div class="ava">${esc((u.username||'?')[0]).toUpperCase()}</div>
+    <div style="flex:1"><b>${esc(u.username)}</b>${u.id===curUser.id?' <span class="small muted">(you)</span>':''}
+      <div class="small muted">${u.role==="admin"?"admin":"staff"}${u.moved===true?' · <span style="color:var(--ok)">✓ new login</span>':u.moved===false?' · not moved yet':''}${u.locked?' · <b style="color:var(--warn)">locked (too many wrong tries)</b>':''}</div></div>
+    ${useFn?`<button class="btn sm" onclick="resetUserPw('${u.id}')">Reset password</button>`:''}
+    <button class="btn sm danger" ${list.length<=1||u.id===curUser.id&&useFn?'disabled':''} onclick="delUser('${u.id}')">Remove</button>
+  </div>`).join("")+(mode==="cloud"&&!useFn?`<div class="small muted" style="margin-top:8px">${authMode==="legacy"?"You're signed in the old way, so ✓ marks and password resets aren't available. Sign out and in again to move to the new login.":""}</div>`:"");
 }
 async function addUser(){
   if(!requireAdmin()) return;
   const u=$("#nu-user").value.trim(), p=$("#nu-pass").value;
   if(!u||!p){$("#nu-err").textContent="Enter a username and password.";return;}
   if(state.users.some(x=>x.username.toLowerCase()===u.toLowerCase())){$("#nu-err").textContent="That username already exists.";return;}
-  const rec={id:uid("u"),username:u,password_hash:await sha256(p)};
-  if(mode==="cloud"){
-    await persistUser(rec);
-    delete rec.password_hash; rec.role="staff";   // keep no hash in memory; new members start as staff
-    state.users.push(rec);
-  } else { state.users.push(rec); await persistUser(rec); }   // local mode signs in on this device, so it keeps the hash
+  if(mode==="cloud"&&authMode==="auth"){
+    if(p.length<6){$("#nu-err").textContent="Password must be at least 6 characters.";return;}
+    let r; try{ r=await callFn("team-admin",{action:"add",username:u,password:p}); }catch(e){ $("#nu-err").textContent="Adding a team member needs signal."; return; }
+    if(r.http!==200){ $("#nu-err").textContent=(r.data&&r.data.error)||"Couldn't add."; return; }
+    state.users.push({id:r.data.id,username:u,role:"staff"}); teamList=null;
+  } else {
+    const rec={id:uid("u"),username:u,password_hash:await sha256(p)};
+    if(mode==="cloud"){
+      await persistUser(rec);
+      delete rec.password_hash; rec.role="staff";   // keep no hash in memory; new members start as staff
+      state.users.push(rec);
+    } else { state.users.push(rec); await persistUser(rec); }   // local mode signs in on this device, so it keeps the hash
+  }
   $("#nu-user").value="";$("#nu-pass").value="";$("#nu-err").textContent="";
   renderUsers(); toast("Added "+u);
+}
+async function resetUserPw(id){
+  if(!requireAdmin()) return;
+  const u=(teamList||[]).find(x=>x.id===id)||state.users.find(x=>x.id===id); if(!u) return;
+  const p=prompt(`New password for ${u.username} (at least 6 characters):`)||"";
+  if(!p) return;
+  if(p.length<6){ toast("At least 6 characters."); return; }
+  let r; try{ r=await callFn("team-admin",{action:"reset",id,password:p}); }catch(e){ toast("Resetting a password needs signal."); return; }
+  if(r.http!==200){ toast((r.data&&r.data.error)||"Couldn't reset."); return; }
+  teamList=null; renderUsers(); toast(`Password reset for ${u.username}. Tell them the new one.`);
 }
 async function delUser(id){
   if(!requireAdmin()) return;
   if(state.users.length<=1){toast("Keep at least one login.");return;}
+  if(mode==="cloud"&&authMode==="auth"){
+    if(id===curUser.id){ toast("You can't remove yourself."); return; }
+    const u=state.users.find(x=>x.id===id)||(teamList||[]).find(x=>x.id===id);
+    if(!confirm(`Remove ${u?u.username:"this person"}? They won't be able to sign in.`)) return;
+    let r; try{ r=await callFn("team-admin",{action:"remove",id}); }catch(e){ toast("Removing needs signal."); return; }
+    if(r.http!==200){ toast((r.data&&r.data.error)||"Couldn't remove."); return; }
+    state.users=state.users.filter(x=>x.id!==id); teamList=null; renderUsers(); toast("Removed."); return;
+  }
   if(id===curUser.id&&!confirm("Remove your own login? You'll be signed out."))return;
   state.users=state.users.filter(x=>x.id!==id); await removeUserDB(id);
   if(id===curUser.id)return logout();
@@ -5290,7 +5386,12 @@ function openScanUnknown(text){
   ["appVer"].forEach(id=>{ const el=document.getElementById(id); if(el) el.textContent=appVersionText(); });
   await initStore();
   const sess=JSON.parse(localStorage.getItem(SS_USER)||sessionStorage.getItem(SS_USER)||"null");
-  if(sess){const u=state.users.find(x=>x.id===sess.id);if(u){curUser=u;showApp();return;}}
+  if(mode==="cloud"&&sb&&sb.auth){
+    let session=null; try{ session=(await sb.auth.getSession()).data.session; }catch(e){}
+    if(session&&sess){ curUser=userFromAuth(session.user,sess.username); authMode="auth"; showApp(); return; }
+    if(session&&!sess){ try{ await sb.auth.signOut({scope:"local"}); }catch(e){} }   // "stay signed in" was off and the window was closed
+  }
+  if(sess){const u=state.users.find(x=>x.id===sess.id);if(u){curUser=u;authMode=sess.auth?"auth":"legacy";showApp();return;}}
   $("#li-pass").addEventListener("keydown",e=>{if(e.key==="Enter")doLogin();});
 })();
 

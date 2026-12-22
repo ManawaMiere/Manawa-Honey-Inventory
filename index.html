@@ -2677,7 +2677,7 @@ footer.appver{text-align:center;padding:18px 16px 28px}
       </div>
       <select id="tfilter" class="btn" onchange="onTxnFilter()" style="padding-right:30px">
         <option value="">All types</option><option value="IN">Received</option><option value="OUT">Dispatched</option>
-        <option value="MOVE">Transferred</option><option value="ADJUSTMENT">Adjusted</option>
+        <option value="MOVED">Moves</option><option value="TRANSFER">Transfers</option><option value="ADJUSTMENT">Adjusted</option><option value="LABEL">Labelled</option>
       </select>
       <label class="chk"><span class="small muted">From</span> <input type="date" id="tqFrom" style="border:0;background:transparent;font:inherit;color:inherit" onchange="onTxnFilter()"/></label>
       <label class="chk"><span class="small muted">To</span> <input type="date" id="tqTo" style="border:0;background:transparent;font:inherit;color:inherit" onchange="onTxnFilter()"/></label>
@@ -2859,7 +2859,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.20", APP_DATE = "2026-12-22";
+const APP_VERSION = "v1.21", APP_DATE = "2026-12-22";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -3836,7 +3836,7 @@ function filteredTxns(){
   const fromVal=$("#tqFrom")?$("#tqFrom").value:"";
   const toVal=$("#tqTo")?$("#tqTo").value:"";
   let rows=[...state.transactions].sort((a,b)=>new Date(b.added)-new Date(a.added));
-  if(f)rows=rows.filter(r=>f==="MOVE"?r.transaction_type.startsWith("MOVE"):r.transaction_type===f);
+  if(f)rows=rows.filter(r=>isMoveFilter(f)?r.transaction_type.startsWith("MOVE"):r.transaction_type===f);
   if(q)rows=rows.filter(r=>(r.product_name||"").toLowerCase().includes(q)||(txnBatch(r)||"").toLowerCase().includes(q)||(txnBlend(r)||"").toLowerCase().includes(q)||(r.location||"").toLowerCase().includes(q)||(r.team_member||"").toLowerCase().includes(q)||(r.comments||"").toLowerCase().includes(q));
   if(fromVal)rows=rows.filter(r=>new Date(r.added)>=new Date(fromVal+"T00:00:00"));
   if(toVal)rows=rows.filter(r=>new Date(r.added)<=new Date(toVal+"T23:59:59"));
@@ -3918,6 +3918,13 @@ function onTxnFilter(){ txnShown=TXN_PAGE; renderTxns(); }
 function showMoreTxns(){ txnShown+=TXN_PAGE; renderTxns(); }
 /* A Move is saved as two rows (MOVE OUT + MOVE IN) with the same time, product, batch, person and quantity.
    Show each matched pair as one History row; anything unmatched stays as a single row. Display only. */
+/* "Moves" = a Move OUT + Move IN pair shown as one "Moved" row; "Transfers" = single Transferred In / Out rows with no partner */
+const isMoveFilter=f=>f==="MOVE"||f==="MOVED"||f==="TRANSFER";
+function pairFilter(items,f){
+  if(f==="MOVED") return items.filter(it=>it.move);
+  if(f==="TRANSFER") return items.filter(it=>!it.move);
+  return items;
+}
 function pairMoves(rows){
   const items=[], waitingOut={}, waitingIn={};
   const keyOf=r=>[r.added,r.product_name,txnBatch(r)||"",r.team_member||"",Math.abs(+r.quantity||0)].join("|");
@@ -3947,7 +3954,7 @@ async function deleteMove(outId,inId){
   toast(touched.size?"Move deleted and both balances restored.":"Move deleted (no matching batch to adjust).");
 }
 function renderTxns(){
-  const allRows=pairMoves(filteredTxns());
+  const allRows=pairFilter(pairMoves(filteredTxns()),$("#tfilter").value);
   const rows=allRows.slice(0,txnShown);
   const ba=computeStockBeforeAfter();
   const cls=t=>"t-"+t.replace(/\s/g,"");
@@ -3998,7 +4005,7 @@ function renderTxns(){
 }
 function exportTxnsXlsx(){
   if(typeof XLSX==="undefined"){ensureXlsx().then(ok=>{ if(ok) exportTxnsXlsx(); });return;}
-  const rows=filteredTxns();
+  const rows=(f=>isMoveFilter(f)&&f!=="MOVE"?pairFilter(pairMoves(filteredTxns()),f).flatMap(it=>it.move?[it.move.out,it.move.inn]:[it.r]):filteredTxns())($("#tfilter").value);
   if(!rows.length){ toast("Nothing to export with the current search/filter."); return; }
   const ba=computeStockBeforeAfter();
   const head=["When","Product","Blend","Batch","Type","Qty","Stock before","Stock after","Location","By","Note","Jars labelled"];
@@ -4049,10 +4056,10 @@ function dayDocketBuild(){
   let rows=state.transactions.filter(r=>{
     const d=new Date(r.added); if(isNaN(d)||d<lo||d>hi) return false;
     if(!xero&&r.source) return false;                       // Xero sales are left out unless asked for
-    if(type) return type==="MOVE"?String(r.transaction_type).startsWith("MOVE"):r.transaction_type===type;
+    if(type) return isMoveFilter(type)?String(r.transaction_type).startsWith("MOVE"):r.transaction_type===type;
     return true;
   });
-  const items=pairMoves(rows).sort((a,b)=>new Date((a.move?a.move.inn:a.r).added)-new Date((b.move?b.move.inn:b.r).added));
+  const items=pairFilter(pairMoves(rows),type).sort((a,b)=>new Date((a.move?a.move.inn:a.r).added)-new Date((b.move?b.move.inn:b.r).added));
   const tm=t=>new Date(t.added).toLocaleString("en-NZ",{day:"numeric",month:"short",hour:"numeric",minute:"2-digit",hour12:true}).replace(/\b(am|pm)\b/i,m=>m.toLowerCase());
   const lines=items.map(it=>{
     if(it.move){ const {out,inn}=it.move;
@@ -4092,7 +4099,7 @@ function openDayDocket(){
   <p class="desc">One email listing every movement in the dates you choose.</p>
   <div class="field"><label>From</label><input id="dd-from" type="date" value="${f}" onchange="dayDocketPreview()"/></div>
   <div class="field"><label>To (optional)</label><input id="dd-to" type="date" value="${t}" onchange="dayDocketPreview()"/></div>
-  <div class="field"><label>Type</label><select id="dd-type" onchange="dayDocketPreview()">${opt("","All types")}${opt("MOVE","Transferred")}${opt("ADJUSTMENT","Adjusted")}${opt("IN","Received")}${opt("OUT","Dispatched")}</select></div>
+  <div class="field"><label>Type</label><select id="dd-type" onchange="dayDocketPreview()">${opt("","All types")}${opt("MOVED","Moves")}${opt("TRANSFER","Transfers")}${opt("ADJUSTMENT","Adjusted")}${opt("LABEL","Labelled")}${opt("IN","Received")}${opt("OUT","Dispatched")}</select></div>
   <label class="chk" style="margin-bottom:10px"><input type="checkbox" id="dd-xero" onchange="dayDocketPreview()"/> Include Xero sales</label>
   <div class="field"><label>Send to</label><input id="dd-email" type="email" list="dkEmailOpts2" value="${esc(recent[0]||'')}" placeholder="name@example.com"/>
     <datalist id="dkEmailOpts2">${recent.map(e=>`<option value="${esc(e)}">`).join("")}</datalist></div>

@@ -2859,7 +2859,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.19", APP_DATE = "2026-12-22";
+const APP_VERSION = "v1.20", APP_DATE = "2026-12-22";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -4176,7 +4176,7 @@ function openTxnEdit(id){
     <div class="field"><label>Type</label><select id="e-type">${types.map(x=>`<option value="${x}" ${x===t.transaction_type?'selected':''}>${esc(typeLabel(x))}</option>`).join("")}</select></div>
     <div class="field"><label>Location</label><select id="e-loc">${LOCATIONS.map(l=>`<option ${ (t.location||'').trim().toLowerCase()===l.toLowerCase()?'selected':''}>${l}</option>`).join("")}</select></div>
   </div>
-${isLab?`<div class="field"><label>Jars labelled</label><input id="e-qty" type="number" min="0" value="${+t.entered_quantity||0}"/><div class="small muted" style="margin-top:5px">Changes the batch's labelled count at this shed. Stock doesn't change.</div></div>`:`  <div class="field"><label>Quantity effect on stock</label><input id="e-qty" type="number" value="${+t.quantity||0}"/><div class="small muted" style="margin-top:5px">Signed: negative removes stock (OUT/MOVE OUT), positive adds (IN/MOVE IN). Editing this re-adjusts the batch balance.</div></div>`}
+${isLab?`<div class="field"><label>Jars labelled</label><input id="e-qty" type="number" min="0" value="${+t.entered_quantity||0}"/>${boxHelper("e-qty",(txnProduct(t)||{}).jar_size||"")}<div class="small muted" style="margin-top:5px">Changes the batch's labelled count at this shed. Stock doesn't change.</div></div>`:`  <div class="field"><label>Quantity effect on stock</label><input id="e-qty" type="number" value="${+t.quantity||0}"/><div class="small muted" style="margin-top:5px">Signed: negative removes stock (OUT/MOVE OUT), positive adds (IN/MOVE IN). Editing this re-adjusts the batch balance.</div></div>`}
   <div class="row2">
     <div class="field"><label>When</label><input id="e-when" type="datetime-local" value="${when}"/></div>
     <div class="field"><label>Team member</label><input id="e-by" value="${esc(t.team_member||'')}"/></div>
@@ -4186,7 +4186,7 @@ ${isLab?`<div class="field"><label>Jars labelled</label><input id="e-qty" type="
     <button class="btn danger admin-only" onclick="deleteTxn('${id}')">Delete</button>
     <button class="btn" onclick="closeModal()">Cancel</button>
     <button class="btn pri" onclick="saveTxnEdit('${id}')">Save</button>
-  </div>`);
+  </div>`); boxInit();
 }
 async function saveTxnEdit(id){
   const t=state.transactions.find(x=>x.id===id); if(!t)return;
@@ -4929,13 +4929,13 @@ function openLabelJars(id){
   </div>
   <p class="pick-hint" id="lab-hint">Pick the shed where the jars were labelled.</p>
   <div class="rest-of-form" id="lab-rest">
-  <div class="field"><label>Jars to mark labelled</label><input id="lab-qty" type="number" min="0" placeholder="0" oninput="labPreview('${id}')"/></div>
+  <div class="field"><label>Jars to mark labelled</label><input id="lab-qty" type="number" min="0" placeholder="0" oninput="labPreview('${id}')"/>${boxHelper("lab-qty",p.jar_size)}</div>
   <div class="preview" id="lab-prev">Enter a quantity.</div>
   <div class="field"><label>Note / comment</label><input id="lab-note" placeholder="optional"/></div>
   </div>
   <div class="modal-acts"><button class="btn" onclick="closeModal()">Cancel</button>
   <button class="btn pri rest-of-form" id="lab-save" onclick="commitLabel('${id}')">Mark labelled</button></div>`);
-  modal._labLoc=null;
+  modal._labLoc=null; boxInit();
 }
 function labPickLoc(b,id){
   b.parentElement.querySelectorAll("button").forEach(x=>x.classList.remove("on")); b.classList.add("on");
@@ -4960,7 +4960,7 @@ async function commitLabel(id){
   if(q>unlab){ if(!unlab){toast(`No plain jars at ${shed} to label.`);return;} if(!confirm(`Only ${unlab} plain jars at ${shed}. Label ${unlab}?`))return; q=unlab; }
   p[LAB_KEY[k]]=Math.min(lab+q,st);
   const tx={id:uid("t"),sku:p.sku,product_name:p.product_name,batch:p.batch||"",added:nowISO(),transaction_type:"LABEL",
-    entered_quantity:q,quantity:0,location:shed,team_member:curUser.username,comments:$("#lab-note").value.trim()};
+    entered_quantity:q,quantity:0,location:shed,team_member:curUser.username,comments:joinNote($("#lab-note").value.trim(),boxNote("lab-qty"))};
   state.transactions.unshift(tx);
   await persistProduct(p); await persistTxns([tx]);
   closeModal(); render(); toast(`Labelled ${q} at ${shed}.`);

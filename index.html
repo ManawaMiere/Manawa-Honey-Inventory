@@ -2366,6 +2366,13 @@ header.bar{position:sticky;top:0;z-index:30;background:rgba(251,247,239,.92);bac
 /* nav */
 nav.tabs{display:flex;gap:4px;border:1px solid var(--line);border-radius:12px;padding:4px;margin-bottom:16px;overflow:auto;background:linear-gradient(to right,var(--surface) 30%,rgba(255,255,255,0)) left center/40px 100% no-repeat local,linear-gradient(to left,var(--surface) 30%,rgba(255,255,255,0)) right center/40px 100% no-repeat local,radial-gradient(farthest-side at 0 50%,rgba(42,34,24,.28),rgba(42,34,24,0)) left center/14px 100% no-repeat scroll,radial-gradient(farthest-side at 100% 50%,rgba(42,34,24,.28),rgba(42,34,24,0)) right center/14px 100% no-repeat scroll,var(--surface);scrollbar-width:none}
 nav.tabs::-webkit-scrollbar{display:none}
+/* v1.22: tab bar stays on screen under the header; on PC the History / Forecast controls and column headings stay too (tops set by layoutSticky) */
+nav.tabs{position:sticky;top:var(--hdrH,58px);z-index:26}
+@media(min-width:900px){
+  .stick{position:sticky;z-index:24;background:var(--paper);margin:0 -4px;padding:10px 4px 2px}
+  #tab-transactions .tablewrap{overflow:visible}
+  #tab-transactions th,#tab-forecast th{top:var(--stackH,0px);z-index:22;box-shadow:0 1px 0 var(--line)}
+}
 nav.tabs button{flex:1;min-width:max-content;border:0;background:transparent;color:var(--muted);font-weight:600;font-size:14px;padding:9px 14px;border-radius:9px;white-space:nowrap}
 nav.tabs button.on{background:var(--ink);color:#fff}
 
@@ -2408,7 +2415,7 @@ nav.tabs button.on{background:var(--ink);color:#fff}
 .toolbar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
 .chk{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;font-weight:600;color:var(--ink);background:var(--surface);border:1px solid var(--line-d);border-radius:10px;padding:8px 12px;cursor:pointer;user-select:none}
 .chk input{width:16px;height:16px;accent-color:var(--honey-d);cursor:pointer}
-.qrbar{position:sticky;top:64px;z-index:20;display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--honey-d);border-radius:var(--r);padding:10px 12px;margin-bottom:10px;box-shadow:var(--sh)}
+.qrbar{position:sticky;top:var(--stackH,64px);z-index:20;display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--honey-d);border-radius:var(--r);padding:10px 12px;margin-bottom:10px;box-shadow:var(--sh)}
 .qrbar .qrcount{font-weight:700;margin-right:auto}
 .boxhelp{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;font-size:13px;color:var(--muted)}
 .field .boxhelp input{width:72px;flex:0 0 72px;min-height:40px;padding:6px 8px}
@@ -2419,7 +2426,7 @@ nav.tabs button.on{background:var(--ink);color:#fff}
 .qrpick input{width:20px;height:20px;accent-color:var(--honey-d);cursor:pointer}
 .b-first{display:flex;align-items:center}
 .batch.picked{background:#FFF4D6}
-@media(max-width:680px){.qrbar{top:58px;padding:8px}.qrbar .btn{flex:1 1 40%;justify-content:center;padding-top:8px;padding-bottom:8px}.qrbar .qrcount{flex:1 1 100%}.qrbar .qrcount .muted{display:none}}
+@media(max-width:680px){.qrbar{padding:8px}.qrbar .btn{flex:1 1 40%;justify-content:center;padding-top:8px;padding-bottom:8px}.qrbar .qrcount{flex:1 1 100%}.qrbar .qrcount .muted{display:none}}
 .search{flex:1;min-width:160px;position:relative}
 .search input{width:100%;padding:10px 12px 10px 34px;border:1px solid var(--line-d);border-radius:10px;background:var(--surface)}
 .search svg{position:absolute;left:10px;top:11px;color:var(--muted)}
@@ -2670,7 +2677,7 @@ footer.appver{text-align:center;padding:18px 16px 28px}
 
   <!-- TRANSACTIONS -->
   <section id="tab-transactions" class="hidden">
-    <div class="toolbar">
+    <div class="toolbar stick">
       <div class="search">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input id="tq" placeholder="Search history…" oninput="onTxnFilter()"/>
@@ -2704,13 +2711,13 @@ footer.appver{text-align:center;padding:18px 16px 28px}
 
   <!-- FORECAST -->
   <section id="tab-forecast" class="hidden">
-    <p class="sub" style="margin:0 0 12px 2px">Estimated stock needs based on Xero sales history. Products with under 8 weeks of sales data are marked <b>Low confidence</b> — use judgement alongside the number.</p>
+    <div class="stick fc-stick"><p class="sub" style="margin:0 0 12px 2px">Estimated stock needs based on Xero sales history. Products with under 8 weeks of sales data are marked <b>Low confidence</b> — use judgement alongside the number.</p>
     <div class="toolbar">
       <label class="chk"><input type="checkbox" id="fcHasDataOnly" onchange="renderForecast()"/> Only show products with sales history</label>
       <label class="chk" title="Reorder point = weekly sales rate × this many weeks">Lead time <input type="number" id="fcLeadWeeks" min="1" step="1" style="width:52px;border:0;background:transparent;text-align:center;font:inherit;color:inherit" onchange="onLeadWeeksChange()"/> weeks</label>
       <button class="btn" onclick="applyForecastReorderPoints()">Set reorder points from forecast</button>
       <button class="btn pri" onclick="exportForecastXlsx()">Download Excel (.xlsx)</button>
-    </div>
+    </div></div>
     <div id="forecastList"></div>
   </section>
 
@@ -2859,7 +2866,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.21", APP_DATE = "2026-12-22";
+const APP_VERSION = "v1.22", APP_DATE = "2026-12-29";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -3244,12 +3251,30 @@ function showApp(){
 }
 
 /* ---------- tabs ---------- */
+/* v1.22: keep the sticky parts stacked under each other: header, tab bar, then (PC only) the tab's .stick block, then table headings */
+function layoutSticky(){
+  try{
+    const root=document.documentElement, hdr=document.querySelector("header.bar"), tabs=document.querySelector("nav.tabs");
+    if(!hdr||!tabs) return;
+    let top=hdr.offsetHeight; root.style.setProperty("--hdrH",top+"px");
+    top+=tabs.offsetHeight;
+    const wide=window.matchMedia("(min-width:900px)").matches;
+    document.querySelectorAll(".stick").forEach(el=>{
+      if(!wide||!el.offsetParent){ el.style.top=""; return; }
+      el.style.top=top+"px"; top+=el.offsetHeight;
+    });
+    root.style.setProperty("--stackH",top+"px");
+  }catch(e){}
+}
+window.addEventListener("resize",layoutSticky);
+try{ const ro=new ResizeObserver(()=>layoutSticky()); setTimeout(()=>{ ["header.bar","nav.tabs",".stick"].forEach(q=>document.querySelectorAll(q).forEach(el=>ro.observe(el))); },0); }catch(e){}
 function setTab(t){
   tab=t;
   document.querySelectorAll("nav.tabs button").forEach(b=>b.classList.toggle("on",b.dataset.tab===t));
   try{ const on=document.querySelector("nav.tabs button.on"); if(on) on.scrollIntoView({inline:"nearest",block:"nearest"}); }catch(e){}
   ["dashboard","pending","jars","transactions","forecast","team","settings"].forEach(s=>$("#tab-"+s).classList.toggle("hidden",s!==t));
   if(t==="transactions"){txnShown=TXN_PAGE;renderTxns();} if(t==="jars")renderJars(); if(t==="team"){teamList=null;renderUsers();} if(t==="settings")renderSettings(); if(t==="pending")renderPending(); if(t==="forecast")renderForecast();
+  setTimeout(layoutSticky,0);
 }
 
 /* ---------- empty jars (packaging) ---------- */

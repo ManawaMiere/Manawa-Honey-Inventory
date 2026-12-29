@@ -2866,7 +2866,7 @@ const SEED = {"products":[],"transactions":[]};
    secret / service_role key here.
    ───────────────────────────────────────────────────────────── */
 /* App version — bump both with every change (also in the file name and CHANGELOG). */
-const APP_VERSION = "v1.22", APP_DATE = "2026-12-29";
+const APP_VERSION = "v1.23", APP_DATE = "2026-12-29";
 function appVersionText(){
   const d=new Date(APP_DATE+"T00:00:00");
   return `Manawa Stock · ${APP_VERSION} · ${isNaN(d)?APP_DATE:d.toLocaleDateString("en-NZ",{day:"numeric",month:"short",year:"numeric"})}`;
@@ -2948,9 +2948,21 @@ async function initStore(){
     cloudCfg=cfg;
     try{ sb=window.supabase.createClient(cfg.url,cfg.key,{auth:{persistSession:true,autoRefreshToken:true,storageKey:"manawa_auth"}}); }catch(e){ sb=null; }
     const cached=loadCache(); if(cached&&cached.products) state=cached;   // show last-known data first
+    /* v1.23: never hold the app up waiting for the internet. Wait up to 3 s for fresh data
+       (or none at all when there's no saved data); after that the app opens on the saved data
+       and the refresh carries on in the background, updating the screen when it arrives. */
     if(sb&&online){
-      try{ await pullCloud(); saveCache(); await flushQueue(); }
-      catch(e){ console.warn("offline / unreachable, using cached data",e); online=false; }
+      const seq0=editSeq;
+      const pull=(async()=>{ await pullCloud(()=>editSeq===seq0); saveCache(); await flushQueue(); return true; })();
+      const done=await Promise.race([pull.then(()=>"ok",e=>e), new Promise(r=>setTimeout(()=>r("slow"),(cached&&cached.products)?3000:20000))]);
+      if(done!=="ok") netSlow=true;
+      if(done==="slow"){
+        pull.then(()=>{ if(curUser) renderAll(); },
+          async e=>{
+            if(e&&e.stale){ await flushQueue(); if(!queue.length){ try{ await pullCloud(); saveCache(); if(curUser) renderAll(); }catch(_){} } return; }
+            console.warn("offline / unreachable, using cached data",e); online=false; updateSyncBadge();
+          });
+      } else if(done!=="ok"){ console.warn("offline / unreachable, using cached data",done); online=false; }
     }
     return;
   }
@@ -2973,13 +2985,15 @@ async function fetchAllRows(table, orderCol, ascending, cols){
   }
   return {data:all,error:null};
 }
-async function pullCloud(){
+let editSeq=0, netSlow=false;
+async function pullCloud(stillFresh){
   const [p,t,u]=await Promise.all([
     fetchAllRows("products","product_name",true),
     fetchAllRows("transactions","added",false),
     fetchAllRows("app_users","username",true,"id,username,role,created_at")   // never the password hash
   ]);
   if(p.error||t.error||u.error) throw (p.error||t.error||u.error);
+  if(stillFresh&&!stillFresh()) throw {message:"stale",stale:true};   // a change was made while this was loading
   state.products=p.data||[]; state.transactions=t.data||[]; state.users=u.data||[];
   try{ const j=await sb.from("jars").select("*").order("name"); if(!j.error) state.jars=j.data||[]; }catch(e){ /* jars table optional */ }
   try{ const jt=await sb.from("jar_transactions").select("*").order("added",{ascending:false}).limit(500); if(!jt.error) state.jarTxns=jt.data||[]; }catch(e){ /* jar history optional */ }
@@ -3013,6 +3027,7 @@ function noteFailure(op,e){
 }
 const STUCK_AFTER=3;   // refusals before the stuck-save banner shows
 async function cloudWrite(op){
+  editSeq++;   // v1.23: a background refresh started before this change must not overwrite it
   saveCache();
   if(!sb){ enqueue(op); return; }
   if(queue.length){ enqueue(op); await flushQueue(); return; }   // keep order: drain backlog first
@@ -5472,7 +5487,15 @@ function openScanUnknown(text){
   await initStore();
   const sess=JSON.parse(localStorage.getItem(SS_USER)||sessionStorage.getItem(SS_USER)||"null");
   if(mode==="cloud"&&sb&&sb.auth){
-    let session=null; try{ session=(await sb.auth.getSession()).data.session; }catch(e){}
+    /* v1.23: offline, or a login that needs refreshing with no signal, used to hold this up for 25+ s.
+       Use the saved login if Supabase doesn't answer within 2 s; it is checked properly once there's signal. */
+    const storedSession=(()=>{ try{ const v=JSON.parse(localStorage.getItem("manawa_auth")||"null"); return v&&v.user?v:null; }catch(e){ return null; } })();
+    let session=null;
+    if(!navigator.onLine||!online||netSlow) session=storedSession;
+    else{
+      session=await Promise.race([sb.auth.getSession().then(r=>r.data.session||"none").catch(()=>"none"), new Promise(r=>setTimeout(()=>r("slow"),2000))]);
+      if(session==="slow") session=storedSession; else if(session==="none") session=null;
+    }
     if(session&&sess){ curUser=userFromAuth(session.user,sess.username); authMode="auth"; showApp(); return; }
     if(session&&!sess){ try{ await sb.auth.signOut({scope:"local"}); }catch(e){} }   // "stay signed in" was off and the window was closed
   }

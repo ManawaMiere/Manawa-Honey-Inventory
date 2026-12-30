@@ -1,8 +1,11 @@
 /* Manawa Honey — service worker.
    Strategy: NETWORK-FIRST for the app itself (index.html and same-origin files) so the
    newest version always shows when online; falls back to cache only when offline.
+   v1.24: the app page never waits more than 3 s for the internet (weak signal used to leave
+   the installed app stuck on its logo).
    CACHE-FIRST for the big third-party libraries (they rarely change). */
 const CACHE = "manawa-v8";
+const PAGE_TIMEOUT_MS = 3000;   // weak signal: stop waiting after 3 s and open the saved copy
 const SHELL = [
   "./",
   "./index.html",
@@ -53,18 +56,22 @@ self.addEventListener("fetch", e => {
     return;
   }
 
-  // The app itself (index.html, sw, icons, same-origin): NETWORK-FIRST.
-  // Get the freshest copy when online; update the cache; fall back to cache offline.
+  // The app itself (index.html, sw, icons, same-origin): NETWORK-FIRST, but never wait more than 3 s.
+  // Online you get the newest copy; weak signal opens the saved copy after 3 s; no signal opens it at once.
   e.respondWith((async () => {
-    try {
-      const resp = await fetch(req, { cache: "no-store" });
+    const saved = (await caches.match(req)) ||
+                  (req.mode === "navigate" ? await caches.match("./index.html") : undefined);
+    const net = fetch(req, { cache: "no-store" }).then(resp => {
       if (resp && resp.ok) { const copy = resp.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
       return resp;
-    } catch (err) {
-      const hit = await caches.match(req);
-      if (hit) return hit;
-      if (req.mode === "navigate") return caches.match("./index.html");
-      throw err;
-    }
+    });
+    if (!saved) return net;                                  // nothing saved yet: wait for the internet
+    if (self.navigator && self.navigator.onLine === false) { net.catch(() => {}); return saved; }  // no signal: open now
+    try {
+      const resp = await Promise.race([net, new Promise(r => setTimeout(() => r(null), PAGE_TIMEOUT_MS))]);
+      if (resp && resp.ok) return resp;                      // fresh copy arrived in time
+    } catch (err) {}
+    net.catch(() => {});                                     // slow: let it finish in the background (refreshes the saved copy)
+    return saved;
   })());
 });
